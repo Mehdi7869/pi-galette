@@ -10,7 +10,8 @@
    pi-galette only chooses between showing them and showing one-line rows, and
    draws a frame around them. It never restyles, strips or reformats their
    output, in either state.
-4. **Keep the surface area small.** One guarded seam, with a native fallback.
+4. **Keep the surface area small.** One guarded seam. Rendering falls back to
+   native Pi; mouse handling doesn't (see below).
 
 ## How Pi renders a transcript
 
@@ -79,15 +80,45 @@ transcript-level projection: at render time, consecutive step components are
 presented through a run, and the chat container's own children are left as
 they are.
 
-The projection is guarded. At startup pi-galette checks the shapes and method
-signatures it depends on. If any differ, it installs nothing and Pi renders
-natively. Pi Minimal Display uses the same seam and the same kind of guard.
-
 The projection lives in `src/projection.ts`. It replaces `Container.render` on
 the prototype and only acts on a container that holds transcript components.
-The guard hashes the Pi methods the projection reads, for both of Pi's builds:
-`dist` for SDK users and the bundle the `pi` command runs. The tests render
-real components from both builds.
+
+### The guard
+
+When a TUI session starts, pi-galette checks Pi before it installs anything.
+If a check fails, it installs nothing and Pi renders natively.
+
+It checks that:
+
+- the Pi classes it uses are exported,
+- `Container.prototype.render` is writable and no other copy is active, and
+- six Pi methods hash to known values.
+
+The six methods are `Container.render`, `Container.handleMouse`,
+`ToolExecutionComponent.render`, `ToolExecutionComponent.updateDisplay`,
+`AssistantMessageComponent.render` and
+`AssistantMessageComponent.updateContent`. `KNOWN_SIGNATURES` holds their
+hashes for both of Pi's builds: `dist` for SDK users and the bundle the `pi`
+command runs. The tests render real components from both builds.
+
+The guard doesn't pin everything the projection reads:
+
+- private fields Pi assigns in constructors and in `updateResult`, such as
+  `isPartial`, `result`, `toolDefinition` and `lastMessage`,
+- the tool header renderers (`renderCall`), and
+- `Box` and `Text`.
+
+It checks no object shapes. A change there passes the guard.
+
+### After the guard
+
+A `try`/`catch` around the projected render covers the rest. If rendering a
+run throws, pi-galette uninstalls itself, warns, and renders that frame with
+Pi's own render. From then on Pi renders natively. A change that doesn't throw,
+such as a renamed field, isn't caught and can show a wrong row.
+
+Mouse handling has no fallback. Pi sends clicks to the runs it last drew. If a
+run's `handleMouse` throws, the error reaches Pi.
 
 ## Not built yet
 
