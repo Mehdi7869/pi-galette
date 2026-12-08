@@ -1,0 +1,218 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { formatDuration, installProjection } from '../src/projection.ts';
+import { builds, click, fixtures, theme } from './fixtures.ts';
+
+const W = 80;
+
+for (const build of builds) describe(build.name, () => {
+  const { Pi, Tui, host, install, chat, user, thinking, says, read, bash, plain, nativeHeader } = fixtures(build);
+  const rows = (lines: readonly string[]) => lines.map(plain);
+  const indexOf = (lines: readonly string[], text: string) => rows(lines).findIndex(line => line.includes(text));
+
+  test('consecutive steps fold into one run, in Pi order', t => {
+    install(t);
+    const lines = chat(
+      user('add a retry'),
+      thinking(),
+      read('src/upload.ts'),
+      bash('rg -n "retry" src'),
+      says('There is already a retry helper.'),
+      read('src/net/retry.ts'),
+      says('Done.'),
+    ).render(W);
+    const text = rows(lines);
+    const first = indexOf(lines, '∴ Thinking...');
+    assert.match(text[first]!, /^ ▸ ∴ Thinking\.\.\./);
+    assert.match(text[first + 1]!, /^   ✓ read src\/upload\.ts +0\.1s$/);
+    assert.match(text[first + 2]!, /^   ✓ \$ rg -n "retry" src +0\.2s$/);
+    const helper = indexOf(lines, 'There is already a retry helper.');
+    const second = indexOf(lines, 'read src/net/retry.ts');
+    const done = indexOf(lines, 'Done.');
+    assert.ok(first < helper && helper < second && second < done);
+    assert.match(text[second]!, /^ ▸ ✓ read src\/net\/retry\.ts/, 'agent text starts a new run');
+    assert.equal(text.filter(line => line.includes('▸')).length, 2);
+  });
+
+  test('agent text is never folded, even next to thinking', t => {
+    install(t);
+    const mixed = says('I will look at uploads first.', true);
+    const native = mixed.render(W);
+    const lines = chat(read('a.ts'), mixed, read('b.ts')).render(W);
+    const at = lines.indexOf(native[0]!);
+    assert.deepEqual(lines.slice(at, at + native.length), [...native]);
+    assert.equal(rows(lines).filter(line => line.includes('▸')).length, 2);
+  });
+
+  test('a tool-call-only assistant message does not split a run', t => {
+    install(t);
+    const silent = new Pi.AssistantMessageComponent({ role: 'assistant', content: [{ type: 'toolCall', id: 'x', name: 'read', arguments: {} }], stopReason: 'toolUse' } as never, true);
+    const lines = chat(read('a.ts'), silent, read('b.ts')).render(W);
+    assert.equal(rows(lines).filter(line => line.includes('▸')).length, 1);
+    assert.match(rows(lines).join('\n'), /▸ ✓ read a\.ts.*\n   ✓ read b\.ts/);
+  });
+
+  test('folded row: expander, status, native header with its colors, right-aligned duration', t => {
+    const step = read('src/upload.ts', { durationMs: 1234 });
+    const header = nativeHeader(step, W);
+    assert.ok(step.render(W).some(line => line.includes(header)), 'header bytes come from Pi\'s own render');
+    install(t);
+    const lines = chat(step, bash('npm test', { durationMs: 90_000 })).render(W);
+    const row = lines[1]!;
+    assert.ok(row.startsWith(` ${theme.fg('dim', '▸')} ${theme.fg('success', '✓')} ${header}`), JSON.stringify(row));
+    assert.ok(row.endsWith(`${theme.fg('dim', '1.2s')}`));
+    assert.equal(Tui.visibleWidth(row), W - 1);
+    assert.match(plain(lines[2]!), /^   ✓ \$ npm test +1m 30s$/);
+    assert.equal(lines[0], '', 'a run keeps Pi\'s blank line before it');
+  });
+
+  test('a long header shows its first line, clipped to the row', t => {
+    install(t);
+    const lines = chat(bash(`echo ${'x'.repeat(65)} tail`)).render(W);
+    assert.equal(lines.length, 2);
+    assert.equal(Tui.visibleWidth(lines[1]!), W - 1);
+    assert.match(plain(lines[1]!), /^ ▸ ✓ \$ echo x+…  0\.2s$/);
+  });
+
+  test('failed and running steps are marked while folded', t => {
+    install(t);
+    const lines = chat(bash('npm test', { isError: true, durationMs: 50, output: 'boom' }), bash('sleep 10', 'running')).render(W);
+    assert.ok(lines[1]!.includes(theme.fg('error', '✗')));
+    assert.ok(lines[1]!.endsWith(theme.fg('error', 'failed')));
+    assert.match(plain(lines[2]!), /^   … \$ sleep 10$/);
+  });
+
+  test('open run frames Pi\'s lines verbatim; the top edge folds it', t => {
+    const steps = [thinking(), read('src/upload.ts'), bash('npm test', { isError: true, output: 'boom' })];
+    const native = steps.flatMap(step => [...step.render(W - 2)]);
+    install(t);
+    const transcript = chat(user('go'), ...steps, says('Tests fail.'));
+    const folded = transcript.render(W);
+    const row = indexOf(folded, '▸');
+    assert.equal(transcript.handleMouse(click(row + 1))?.handled, true, 'any row opens the run');
+    const open = transcript.render(W);
+    const top = indexOf(open, '╭─▾');
+    assert.equal(top, row);
+    const edge = (text: string) => theme.fg('error', text);
+    assert.equal(open[top], edge('╭─') + theme.fg('dim', '▾') + edge(`${'─'.repeat(W - 5)}─╮`), 'a failure tints the frame');
+    native.forEach((line, i) => {
+      const framed = open[top + 1 + i]!;
+      assert.ok(framed.startsWith(edge('│') + line), `line ${i} verbatim`);
+      assert.ok(framed.endsWith(edge('│')));
+      assert.equal(Tui.visibleWidth(framed), W);
+    });
+    assert.equal(open[top + 1 + native.length], edge(`╰${'─'.repeat(W - 2)}╯`));
+    assert.ok(indexOf(open, 'Tests fail.') > top + native.length);
+
+    transcript.handleMouse(click(top));
+    assert.deepEqual(transcript.render(W), folded);
+  });
+
+  test('clicks inside an open run reach Pi\'s own components', t => {
+    install(t);
+    const step = bash('seq 30', { durationMs: 10, output: Array.from({ length: 30 }, (_, i) => `${i}`).join('\n') });
+    const transcript = chat(step);
+    transcript.render(W);
+    transcript.handleMouse(click(1));
+    const open = transcript.render(W);
+    const header = indexOf(open, '$ seq 30');
+    assert.equal((step as unknown as { expanded: boolean }).expanded, false);
+    assert.equal(transcript.handleMouse(click(header))?.handled, true);
+    assert.equal((step as unknown as { expanded: boolean }).expanded, true, 'Pi toggled its own expansion');
+    assert.ok(indexOf(transcript.render(W), '╭─▾') >= 0, 'the run stays open');
+    const expanded = transcript.render(W);
+    assert.equal(transcript.handleMouse(click(expanded.length - 1)), undefined, 'the bottom edge does nothing');
+  });
+
+  test('new steps while streaming: folded by default, joining an open run keeps it open', t => {
+    install(t);
+    const transcript = chat(user('go'), read('a.ts'));
+    transcript.render(W);
+    transcript.children.push(bash('ls', 'running'));
+    assert.equal(indexOf(transcript.render(W), '╭'), -1);
+    const row = indexOf(transcript.render(W), '▸');
+    transcript.handleMouse(click(row));
+    transcript.children.push(read('c.ts'));
+    const open = transcript.render(W);
+    assert.ok(indexOf(open, 'read c.ts') > indexOf(open, '╭─▾'));
+    transcript.children.push(says('Next.'), read('d.ts'));
+    const lines = rows(transcript.render(W));
+    assert.match(lines.find(line => line.includes('read d.ts'))!, /^ ▸ ✓ read d\.ts/);
+  });
+
+  test('a faint rule precedes every user message except the first', t => {
+    install(t);
+    const lines = chat(user('one'), says('a'), new Tui.Spacer(1), user('two'), says('b'), new Tui.Spacer(1), user('three')).render(W);
+    const rule = theme.fg('borderMuted', '─'.repeat(W));
+    const rules = lines.flatMap((line, i) => line === rule ? [i] : []);
+    assert.equal(rules.length, 2);
+    assert.ok(rules[0]! > indexOf(lines, 'a') && rules[0]! < indexOf(lines, 'two'));
+    assert.equal(lines[rules[0]! - 1], '');
+    assert.equal(lines[rules[0]! + 1], '', 'Pi\'s own spacer follows the rule');
+    assert.ok(rules[1]! > indexOf(lines, 'b') && rules[1]! < indexOf(lines, 'three'));
+  });
+
+  test('the chat container keeps its own children', t => {
+    install(t);
+    const children = [user('go'), read('a.ts'), read('b.ts')];
+    const transcript = chat(...children);
+    const before = transcript.children;
+    transcript.render(W);
+    transcript.handleMouse(click(4));
+    transcript.render(W);
+    assert.equal(transcript.children, before);
+    assert.deepEqual(transcript.children, children);
+  });
+
+  test('dispose restores native rendering byte for byte', () => {
+    const transcript = chat(user('go'), thinking(), read('a.ts'), says('ok'), new Tui.Spacer(1), user('again'));
+    const native = [...transcript.render(W)];
+    const dispose = installProjection(host())!;
+    assert.notDeepEqual([...transcript.render(W)], native);
+    dispose();
+    assert.deepEqual([...transcript.render(W)], native);
+  });
+
+  test('the guard steps aside when Pi\'s shapes differ', () => {
+    class Changed extends Pi.AssistantMessageComponent {
+      override updateContent(message: never, streaming?: boolean) {
+        return super.updateContent(message, streaming);
+      }
+    }
+    const transcript = chat(user('go'), thinking(), read('a.ts'), says('ok'));
+    const native = [...transcript.render(W)];
+    const original = Tui.Container.prototype.render;
+    const h = host({ pi: { ...Pi, AssistantMessageComponent: Changed } });
+    assert.equal(installProjection(h), undefined);
+    assert.equal(Tui.Container.prototype.render, original, 'nothing installed');
+    assert.deepEqual([...transcript.render(W)], native);
+    assert.deepEqual(h.notices, ['Pi internals differ from 1.8.0; Pi renders natively']);
+  });
+
+  test('only one copy installs at a time', t => {
+    install(t);
+    const h = host();
+    assert.equal(installProjection(h), undefined);
+    assert.equal(h.notices.length, 1);
+  });
+
+  test('a projection error falls back to native rendering', () => {
+    const broken = read('a.ts');
+    (broken as unknown as { contentBox: unknown }).contentBox = undefined;
+    const transcript = chat(user('go'), broken);
+    const native = [...transcript.render(W)];
+    const original = Tui.Container.prototype.render;
+    const h = host();
+    installProjection(h);
+    assert.deepEqual([...transcript.render(W)], native);
+    assert.equal(Tui.Container.prototype.render, original, 'uninstalled');
+    assert.equal(h.notices.length, 1);
+    assert.match(h.notices[0]!, /projection failed/);
+  });
+});
+
+test('durations use Pi\'s format', () => {
+  assert.equal(formatDuration(120), '0.1s');
+  assert.equal(formatDuration(90_000), '1m 30s');
+  assert.equal(formatDuration(3_723_000), '1h 2m 3s');
+});
