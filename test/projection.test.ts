@@ -7,7 +7,7 @@ import { builds, click, fixtures, theme } from './fixtures.ts';
 const W = 80;
 
 for (const build of builds) describe(build.name, () => {
-  const { Pi, Tui, host, install, chat, user, thinking, says, read, bash, plain, nativeHeader } = fixtures(build);
+  const { Pi, Tui, host, install, chat, adopt, user, thinking, says, read, bash, edit, codemode, plain, nativeHeader } = fixtures(build);
   const rows = (lines: readonly string[]) => lines.map(plain);
   const indexOf = (lines: readonly string[], text: string) => rows(lines).findIndex(line => line.includes(text));
 
@@ -67,12 +67,63 @@ for (const build of builds) describe(build.name, () => {
     assert.equal(lines[0], '', 'a run keeps Pi\'s blank line before it');
   });
 
-  test('a long header shows its first line, clipped to the row', t => {
+  test('a long header is one line of Pi\'s header, cut with an ellipsis, duration kept', t => {
+    const step = bash(`echo ${'x'.repeat(100)} tail`);
+    const header = nativeHeader(step, 1000);
+    assert.match(plain(header), /^\$ echo x{100} tail$/, 'Pi\'s header on one line');
     install(t);
-    const lines = chat(bash(`echo ${'x'.repeat(65)} tail`)).render(W);
+    const lines = chat(step).render(W);
     assert.equal(lines.length, 2);
-    assert.equal(Tui.visibleWidth(lines[1]!), W - 1);
-    assert.match(plain(lines[1]!), /^ ▸ ✓ \$ echo x+…  0\.2s$/);
+    const row = lines[1]!;
+    assert.equal(Tui.visibleWidth(row), W - 1);
+    assert.match(plain(row), /^ ▸ ✓ \$ echo x+…  0\.2s$/);
+    const prefix = ` ${theme.fg('dim', '▸')} ${theme.fg('success', '✓')} `;
+    const cut = row.slice(prefix.length, row.indexOf('…')).replace(/(\x1b\[0m)+$/, '');
+    assert.ok(Tui.visibleWidth(cut) > 60 && header.startsWith(cut), `visible prefix is Pi's header bytes: ${JSON.stringify(cut)}`);
+  });
+
+  test('a self-render tool folds to its real title, with Pi\'s colors and no box fill', t => {
+    install(t);
+    const steps = [edit('src/a.ts', 'running'), edit('src/b.ts'), edit('src/c.ts', { isError: true, output: 'boom' })];
+    const headers = steps.map(step => nativeHeader(step, W));
+    assert.deepEqual(headers.map(plain), ['edit src/a.ts', 'edit src/b.ts', 'edit src/c.ts']);
+    steps.forEach((step, i) => assert.ok(step.render(W).some(line => line.includes(headers[i]!)), 'header bytes come from Pi\'s own render'));
+    const lines = chat(...steps).render(W);
+    const glyphs = [theme.fg('dim', '…'), theme.fg('success', '✓'), theme.fg('error', '✗')];
+    steps.forEach((_, i) => {
+      const row = lines[1 + i]!;
+      assert.ok(row.startsWith(` ${i === 0 ? theme.fg('dim', '▸') : ' '} ${glyphs[i]} ${headers[i]}`), JSON.stringify(row));
+      assert.doesNotMatch(row, /\x1b\[(48;|49m)/, 'no box fill');
+    });
+    assert.match(plain(lines[3]!), /^   ✗ edit src\/c\.ts +failed$/);
+  });
+
+  test('folded rows never exceed their width', t => {
+    install(t);
+    const transcript = chat(thinking(), edit('src/a.ts', { isError: true }), bash('npm test', { durationMs: 3_723_000 }), bash('sleep 1', 'running'), read('src/upload.ts'));
+    for (let width = 5; width <= 30; width++) {
+      for (const line of transcript.render(width)) assert.ok(Tui.visibleWidth(line) <= width, `${width}: ${JSON.stringify(plain(line))}`);
+    }
+  });
+
+  test('a step Pi marks failed inside its row folds to ✗', t => {
+    install(t);
+    const details = { calls: [{ id: 'c/1', name: 'read', args: '{"path":"a.ts"}', status: 'ok', durationMs: 5 }, { id: 'c/2', name: 'bash', args: '{"command":"false"}', status: 'error', durationMs: 7 }] };
+    const failed = codemode('await tools.bash({ command: "false" })', { durationMs: 40, output: 'done', details });
+    const ok = codemode('await tools.read({ path: "a.ts" })', { durationMs: 40, output: 'done', details: { calls: [details.calls[0]] } });
+    assert.ok(failed.render(W).some(line => line.includes(theme.fg('error', '✗'))), 'Pi draws the nested failure');
+    const lines = chat(failed, ok).render(W);
+    assert.ok(lines[1]!.includes(theme.fg('error', '✗')), JSON.stringify(plain(lines[1]!)));
+    assert.ok(lines[2]!.includes(theme.fg('success', '✓')), JSON.stringify(plain(lines[2]!)));
+  });
+
+  test('a container other than Pi\'s chat renders natively', t => {
+    const other = new Tui.Container();
+    other.children = [user('go'), thinking(), read('a.ts'), says('ok'), new Tui.Spacer(1), user('again'), read('b.ts')];
+    const native = [...other.render(W)];
+    install(t);
+    chat(user('go'), read('c.ts'));
+    assert.deepEqual([...other.render(W)], native);
   });
 
   test('failed and running steps are marked while folded', t => {
@@ -187,6 +238,7 @@ for (const build of builds) describe(build.name, () => {
     const transcript = chat(user('go'), read('a.ts'), says('Next.'), read('b.ts'));
     const { mode, setToolsExpanded } = interactive(transcript);
     install(t, { toolsExpanded: () => mode.toolOutputExpanded });
+    adopt(transcript);
     transcript.handleMouse(click(indexOf(transcript.render(W), 'read b.ts')));
     assert.equal(frames(transcript.render(W)), 1, 'the mouse opens one run');
 
@@ -233,6 +285,7 @@ for (const build of builds) describe(build.name, () => {
     const mode = Pi.InteractiveMode.prototype;
     const modeDescriptor = Object.getOwnPropertyDescriptor(mode, 'setToolsExpanded');
     const dispose = installProjection(host())!;
+    adopt(transcript);
     assert.notDeepEqual([...transcript.render(W)], native);
     assert.notEqual(Object.getOwnPropertyDescriptor(mode, 'setToolsExpanded')!.value, modeDescriptor!.value);
     dispose();
@@ -300,6 +353,7 @@ for (const build of builds) describe(build.name, () => {
     const original = Tui.Container.prototype.render;
     const h = host();
     installProjection(h);
+    adopt(transcript);
     assert.deepEqual([...transcript.render(W)], native);
     assert.equal(Tui.Container.prototype.render, original, 'uninstalled');
     assert.equal(h.notices.length, 1);

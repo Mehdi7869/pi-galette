@@ -27,7 +27,7 @@ export const theme = (globalThis as Record<symbol, DistPi.Theme>)[Symbol.for('@e
 
 const ui = { requestRender() {} } as never;
 const cwd = '/work';
-type Outcome = { durationMs?: number; isError?: boolean; output?: string } | 'running';
+type Outcome = { durationMs?: number; isError?: boolean; output?: string; details?: unknown } | 'running';
 
 export function fixtures({ Pi, Tui }: Build) {
   const assistant = (content: unknown[], stopReason: string) =>
@@ -42,6 +42,7 @@ export function fixtures({ Pi, Tui }: Build) {
         content: [{ type: 'text', text: outcome.output ?? 'ok' }],
         isError: outcome.isError ?? false,
         durationMs: outcome.durationMs,
+        details: outcome.details,
       } as never);
     }
     return component;
@@ -51,6 +52,16 @@ export function fixtures({ Pi, Tui }: Build) {
     const notices: string[] = [];
     return { pi: Pi, tui: Tui, theme: () => theme, toolsExpanded: () => false, notify: message => notices.push(message), ...overrides, notices };
   };
+
+  /** Make `container` Pi's chat container, as the extension does: a no-op setToolsExpanded call from Pi's mode. */
+  const adopt = (container: Container) => {
+    const mode = { toolOutputExpanded: false, chatContainer: container };
+    (Pi.InteractiveMode.prototype as unknown as { setToolsExpanded(expanded: boolean): void }).setToolsExpanded.call(mode, false);
+    return container;
+  };
+
+  let codemodeDefinition: unknown;
+  Pi.createCodemodeExtension()({ registerTool: (definition: unknown) => { codemodeDefinition = definition; } } as never);
 
   return {
     Pi,
@@ -64,10 +75,15 @@ export function fixtures({ Pi, Tui }: Build) {
       assistant(withThinking ? [{ type: 'thinking', thinking: 'hmm' }, { type: 'text', text }] : [{ type: 'text', text }], 'stop'),
     read: (path: string, outcome: Outcome = { durationMs: 120 }) => tool('read', { path }, Pi.createReadToolDefinition(cwd), outcome),
     bash: (command: string, outcome: Outcome = { durationMs: 210 }) => tool('bash', { command }, Pi.createBashToolDefinition(cwd), outcome),
+    edit: (path: string, outcome: Outcome = { durationMs: 80 }) =>
+      tool('edit', { path, edits: [{ oldText: 'a', newText: 'b' }] }, Pi.createEditToolDefinition(cwd), outcome),
+    codemode: (code: string, outcome: Outcome) => tool('codemode', { code }, codemodeDefinition, outcome),
+    adopt,
+    /** A container of transcript components; Pi's chat container unless `outside`. */
     chat(...children: Component[]): Container {
       const container = new Tui.Container();
       container.children = children;
-      return container;
+      return adopt(container);
     },
     /** Install for the duration of one test. */
     install(t: { after(fn: () => void): void }, options: Partial<Host> = {}) {
@@ -77,11 +93,17 @@ export function fixtures({ Pi, Tui }: Build) {
       return { dispose, notices: h.notices };
     },
     plain: (line: string) => Tui.stripTerminalSequences(line),
-    /** First line Pi draws for a tool's call header, exactly as its renderer produced it. */
+    /**
+     * First line of Pi's call header with visible text, exactly as its renderer produced it. A
+     * self-render tool's header is drawn inside its own box: the box's fill and padding are left out.
+     */
     nativeHeader(component: Component, width: number): string {
-      const box = (component as unknown as { contentBox: Container }).contentBox;
-      const line = box.children[0]!.render(width - 2).find(candidate => candidate.trim() !== '')!;
-      return line.replace(/ +$/, '');
+      const state = component as unknown as { contentBox: Container; selfRenderContainer: Container; toolDefinition?: { renderShell?: string } };
+      const self = state.toolDefinition?.renderShell === 'self';
+      const header = (self ? state.selfRenderContainer : state.contentBox).children[0]!;
+      const line = header.render(width).find(candidate => Tui.stripTerminalSequences(candidate).trim() !== '')!;
+      const unfilled = self ? line.replace(/^\x1b\[[\d;]*m/, '').replace(/\x1b\[49m$/, '') : line;
+      return unfilled.replace(/^ +/, '').replace(/ +$/, '');
     },
   };
 }

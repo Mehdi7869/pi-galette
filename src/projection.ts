@@ -13,7 +13,7 @@ type Theme = Pi.Theme;
 
 export type Host = {
   pi: Pick<typeof Pi, 'ToolExecutionComponent' | 'AssistantMessageComponent' | 'UserMessageComponent' | 'SkillInvocationMessageComponent' | 'InteractiveMode'>;
-  tui: Pick<typeof Tui, 'Container' | 'Spacer' | 'visibleWidth' | 'truncateToWidth'>;
+  tui: Pick<typeof Tui, 'Container' | 'Spacer' | 'visibleWidth' | 'truncateToWidth' | 'stripTerminalSequences'>;
   theme: () => Theme;
   /** Pi's expand-tools state (Ctrl+O), read once at install. */
   toolsExpanded: () => boolean;
@@ -24,7 +24,6 @@ export type Host = {
 type ToolState = {
   isPartial: boolean;
   result?: { isError?: boolean; durationMs?: number };
-  outputPad: number;
   toolDefinition?: { renderShell?: 'default' | 'self' };
   contentBox: Container;
   selfRenderContainer: Container;
@@ -61,7 +60,7 @@ export const KNOWN_SIGNATURES = new Set([
   ].join(':'), // Pi 1.8.0 (bundled CLI)
 ]);
 
-type ModeProto = { setToolsExpanded(expanded: boolean): void; toolOutputExpanded: boolean };
+type ModeProto = { setToolsExpanded(expanded: boolean): void; toolOutputExpanded: boolean; chatContainer: Container };
 
 function dependencies(host: Host): unknown[] {
   const { ToolExecutionComponent, AssistantMessageComponent, InteractiveMode } = host.pi;
@@ -83,12 +82,14 @@ export function signature(host: Host): string | undefined {
 }
 
 const ownerKey = Symbol.for('pi-galette/owner');
+// Wider than any row, so Pi's header renders on one line before it is cut to the row.
+const ONE_LINE = 1000;
 
 /** Install the projection. Returns a dispose function, or undefined when Pi's shapes differ. */
 export function installProjection(host: Host): (() => void) | undefined {
   const { ToolExecutionComponent, AssistantMessageComponent, UserMessageComponent, SkillInvocationMessageComponent, InteractiveMode } = host.pi;
-  const { Container, Spacer, visibleWidth, truncateToWidth } = host.tui;
-  if ([InteractiveMode, ToolExecutionComponent, AssistantMessageComponent, UserMessageComponent, SkillInvocationMessageComponent, Container, Spacer, visibleWidth, truncateToWidth].some(value => typeof value !== 'function')) {
+  const { Container, Spacer, visibleWidth, truncateToWidth, stripTerminalSequences } = host.tui;
+  if ([InteractiveMode, ToolExecutionComponent, AssistantMessageComponent, UserMessageComponent, SkillInvocationMessageComponent, Container, Spacer, visibleWidth, truncateToWidth, stripTerminalSequences].some(value => typeof value !== 'function')) {
     host.notify('Pi exports differ from 1.8.0; Pi renders natively');
     return undefined;
   }
@@ -112,10 +113,14 @@ export function installProjection(host: Host): (() => void) | undefined {
   // this install: a new session, /reload and dispose all start fresh.
   let expanded = host.toolsExpanded();
   let flipped = new WeakSet<Component>();
+  // Pi's main chat container, the only one projected. The extension makes a no-op
+  // setToolsExpanded call at install so Pi's mode hands it over; it lives as long as this install.
+  let chat: Container | undefined;
   // Pi's own setToolsExpanded writes `toolOutputExpanded` (pinned by the guard), so reading it
   // here can't throw around Pi's call. A disposed install left in another wrapper's chain only calls Pi.
   function setToolsExpanded(this: ModeProto, value: boolean): void {
     if (!active) return originalSetToolsExpanded.call(this, value);
+    chat = this.chatContainer;
     const before = this.toolOutputExpanded;
     originalSetToolsExpanded.call(this, value);
     if (!active || this.toolOutputExpanded === before) return;
@@ -125,8 +130,6 @@ export function installProjection(host: Host): (() => void) | undefined {
   const runs = new WeakMap<Component, RunView>();
   const rules = new WeakMap<Component, Component>();
 
-  const isTranscript = (child: Component) =>
-    child instanceof ToolExecutionComponent || child instanceof AssistantMessageComponent || child instanceof UserMessageComponent;
   const isUser = (child: Component | undefined) => child instanceof UserMessageComponent || child instanceof SkillInvocationMessageComponent;
 
   /** An assistant component that shows nothing but folded thinking. */
@@ -141,21 +144,23 @@ export function installProjection(host: Host): (() => void) | undefined {
     return hasToolCalls || (message.stopReason !== 'aborted' && message.stopReason !== 'error');
   }
 
-  /** First line Pi draws, without the plain padding spaces around it. */
-  function firstLine(lines: readonly string[]): string {
-    const line = lines.find(candidate => candidate.trim() !== '') ?? '';
-    return line.replace(/^ +/, '').replace(/ +$/, '');
+  /** First line Pi draws with visible text, without the plain padding spaces around it. */
+  function firstLine(lines: readonly string[], unfill = (line: string) => line): string {
+    const line = lines.find(candidate => stripTerminalSequences(candidate).trim() !== '') ?? '';
+    return unfill(line).replace(/^ +/, '').replace(/ +$/, '');
   }
 
-  function toolTitle(tool: Component, width: number): string {
+  /** Pi's call header on one line: rendered wide enough not to wrap, and cut to the row later. */
+  function toolTitle(tool: Component): string {
     const state = tool as unknown as ToolState;
     if (!state.toolDefinition) return state.contentText.text.split('\n')[0] ?? '';
     if (state.toolDefinition.renderShell === 'self') {
+      // The tool draws its own box: keep the text and its colors, drop the box's fill.
       const header = state.selfRenderContainer.children[0];
-      return header ? firstLine(header.render(width)) : '';
+      return header ? firstLine(header.render(ONE_LINE), line => line.replace(/^\x1b\[[\d;]*m/, '').replace(/\x1b\[49m$/, '')) : '';
     }
     const header = state.contentBox.children[0];
-    return header ? firstLine(header.render(Math.max(1, width - state.outputPad * 2))) : '';
+    return header ? firstLine(header.render(ONE_LINE)) : '';
   }
 
   function thinkingTitle(assistant: Component, width: number): string {
@@ -168,9 +173,11 @@ export function installProjection(host: Host): (() => void) | undefined {
   function stepOf(child: Component, width: number): Step {
     if (child instanceof AssistantMessageComponent) return { status: 'thinking', title: thinkingTitle(child, width) };
     const state = child as unknown as ToolState;
-    const title = toolTitle(child, width);
+    const title = toolTitle(child);
     if (state.isPartial) return { status: 'running', title };
-    if (state.result?.isError) return { status: 'failed', title, meta: 'failed' };
+    // Pi's row shows a failure, e.g. a nested Codemode call it draws as a red ✗.
+    const failure = host.theme().fg('error', '✗');
+    if (state.result?.isError || child.render(width).some(line => line.includes(failure))) return { status: 'failed', title, meta: 'failed' };
     const ms = state.result?.durationMs;
     return { status: 'done', title, meta: ms === undefined ? undefined : formatDuration(ms) };
   }
@@ -220,9 +227,9 @@ export function installProjection(host: Host): (() => void) | undefined {
       const metaWidth = step.meta ? visibleWidth(step.meta) + 2 : 0;
       const room = Math.max(1, width - 5 - metaWidth - 1);
       const title = visibleWidth(step.title) > room ? truncateToWidth(step.title, room, '…') : step.title;
-      if (!step.meta) return prefix + title;
-      const gap = ' '.repeat(Math.max(2, width - 5 - visibleWidth(title) - visibleWidth(step.meta) - 1));
-      return prefix + title + gap + theme.fg(step.status === 'failed' ? 'error' : 'dim', step.meta);
+      const gap = ' '.repeat(Math.max(2, width - 5 - visibleWidth(title) - visibleWidth(step.meta ?? '') - 1));
+      const row = step.meta ? prefix + title + gap + theme.fg(step.status === 'failed' ? 'error' : 'dim', step.meta) : prefix + title;
+      return visibleWidth(row) > width ? truncateToWidth(row, width, '') : row;
     }
 
     handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -307,7 +314,7 @@ export function installProjection(host: Host): (() => void) | undefined {
   }
 
   function render(this: Container, width: number): ReturnType<Container['render']> {
-    if (!active || !this.children.some(isTranscript)) return originalRender.call(this, width);
+    if (!active || this !== chat) return originalRender.call(this, width);
     const source = this.children;
     try {
       this.children = project(source, width);
