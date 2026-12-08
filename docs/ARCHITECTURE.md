@@ -83,8 +83,15 @@ The projection is guarded. At startup pi-galette checks the shapes and method
 signatures it depends on. If any differ, it installs nothing and Pi renders
 natively. Pi Minimal Display uses the same seam and the same kind of guard.
 
+The projection lives in `src/projection.ts`. It replaces `Container.render` on
+the prototype and only acts on a container that holds transcript components.
+The guard hashes the Pi methods the projection reads, for both of Pi's builds:
+`dist` for SDK users and the bundle the `pi` command runs. The tests render
+real components from both builds.
+
 ## Not built yet
 
-- The projection, tested against a real Pi 1.8.0 session.
-- Streaming, cancellation, retries, approvals, Codemode's nested calls, images,
-  resumed sessions and branches.
+- Keyboard: Pi's expand-tools key doesn't open or fold runs, and runs only
+  respond to the mouse in fullscreen mode.
+- Cancellation, retries, approvals, Codemode's nested calls, images and
+  branches, checked by hand.
