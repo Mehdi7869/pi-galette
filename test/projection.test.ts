@@ -240,6 +240,26 @@ for (const build of builds) describe(build.name, () => {
     assert.deepEqual(Object.getOwnPropertyDescriptor(mode, 'setToolsExpanded'), modeDescriptor, 'setToolsExpanded restored exactly');
   });
 
+  test('a disposed install left under another wrapper only calls Pi\'s setToolsExpanded', () => {
+    const transcript = chat(user('go'), read('a.ts'));
+    const { mode } = interactive(transcript);
+    let stale = false;
+    const proto = Pi.InteractiveMode.prototype as unknown as { setToolsExpanded(expanded: boolean): void };
+    const descriptor = Object.getOwnPropertyDescriptor(proto, 'setToolsExpanded')!;
+    const dispose = installProjection(host({ toolsExpanded: () => { if (stale) throw new Error('ctx is stale'); return false; } }))!;
+    const ours = proto.setToolsExpanded;
+    proto.setToolsExpanded = function (this: never, expanded: boolean) { ours.call(this, expanded); }; // another extension
+    try {
+      dispose();
+      stale = true;
+      proto.setToolsExpanded.call(mode, true);
+      assert.equal(mode.toolOutputExpanded, true, 'Pi expanded its tools');
+    } finally {
+      Object.defineProperty(proto, 'setToolsExpanded', descriptor);
+      dispose();
+    }
+  });
+
   test('the guard steps aside when Pi\'s shapes differ', () => {
     class Changed extends Pi.AssistantMessageComponent {
       override updateContent(message: never, streaming?: boolean) {

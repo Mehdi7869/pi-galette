@@ -4,8 +4,9 @@ import type * as Tui from '@earendil-works/pi-tui';
 import type { Component, Container, TuiMouseEvent, TuiMouseEventResult } from '@earendil-works/pi-tui';
 
 /**
- * The one seam: the chat container's render. At render time, consecutive step components are
- * presented through a run, and the container's own children are restored afterwards.
+ * Two guarded patches: the chat container's render, where consecutive step components are
+ * presented through a run and the container's own children are restored afterwards, and
+ * InteractiveMode's setToolsExpanded, which opens or folds every run.
  */
 
 type Theme = Pi.Theme;
@@ -14,7 +15,7 @@ export type Host = {
   pi: Pick<typeof Pi, 'ToolExecutionComponent' | 'AssistantMessageComponent' | 'UserMessageComponent' | 'SkillInvocationMessageComponent' | 'InteractiveMode'>;
   tui: Pick<typeof Tui, 'Container' | 'Spacer' | 'visibleWidth' | 'truncateToWidth'>;
   theme: () => Theme;
-  /** Pi's expand-tools state (Ctrl+O), read at install and around each setToolsExpanded call. */
+  /** Pi's expand-tools state (Ctrl+O), read once at install. */
   toolsExpanded: () => boolean;
   notify: (message: string) => void;
 };
@@ -60,7 +61,7 @@ export const KNOWN_SIGNATURES = new Set([
   ].join(':'), // Pi 1.8.0 (bundled CLI)
 ]);
 
-type ModeProto = { setToolsExpanded(expanded: boolean): void };
+type ModeProto = { setToolsExpanded(expanded: boolean): void; toolOutputExpanded: boolean };
 
 function dependencies(host: Host): unknown[] {
   const { ToolExecutionComponent, AssistantMessageComponent, InteractiveMode } = host.pi;
@@ -111,12 +112,14 @@ export function installProjection(host: Host): (() => void) | undefined {
   // this install: a new session, /reload and dispose all start fresh.
   let expanded = host.toolsExpanded();
   let flipped = new WeakSet<Component>();
+  // Pi's own setToolsExpanded writes `toolOutputExpanded` (pinned by the guard), so reading it
+  // here can't throw around Pi's call. A disposed install left in another wrapper's chain only calls Pi.
   function setToolsExpanded(this: ModeProto, value: boolean): void {
-    const before = host.toolsExpanded();
+    if (!active) return originalSetToolsExpanded.call(this, value);
+    const before = this.toolOutputExpanded;
     originalSetToolsExpanded.call(this, value);
-    const after = host.toolsExpanded();
-    if (!active || after === before) return;
-    expanded = after;
+    if (!active || this.toolOutputExpanded === before) return;
+    expanded = this.toolOutputExpanded;
     flipped = new WeakSet();
   }
   const runs = new WeakMap<Component, RunView>();
