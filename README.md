@@ -1,19 +1,62 @@
 # pi-galette
 
-A galette folds its crust over the filling and leaves the middle open.
-pi-galette does the same to the Pi transcript: it folds thinking and tool steps
-into quiet rows and leaves the agent's messages visible.
+Fold [Pi](https://pi.dev)'s thinking and tool calls into one-line rows, so the
+transcript reads like a conversation again. Agent messages stay visible.
+Everything else is one click away, exactly as Pi drew it.
 
-```text
-add a retry to the upload client
+> **Pre-release.** pi-galette isn't published yet, so the commands below won't
+> work until the first release. Screenshots come with it.
 
-▸ ∴ Thinking...
-I'll look at how uploads are sent today.
-▸ ✓ read src/upload.ts                                  0.1s
-  ✓ $ rg -n "fetch\(" src                               0.2s
-  ∴ Thinking...
-Uploads go through one fetch call, so the retry belongs there.
+## Install
+
+```sh
+pi install git:github.com/campfireshuffle/pi-galette
 ```
 
-Status: design only. There is no extension code yet. See
-[docs/DESIGN.md](docs/DESIGN.md).
+To try it for one session without changing your settings:
+
+```sh
+pi -e git:github.com/campfireshuffle/pi-galette
+```
+
+pi-galette folds thinking through Pi's own setting. Turn it on in
+`~/.pi/agent/settings.json`:
+
+```json
+{ "hideThinkingBlock": true }
+```
+
+## Use
+
+Consecutive steps fold into one run. Agent text always ends a run, so nothing
+moves out of order.
+
+- **Click a run** to open it.
+- **Click the `▾` edge** to fold it again.
+- **Inside a run**, Pi works as usual: click a tool to see its full output, or
+  click `Thinking...` to read it.
+
+Each row shows Pi's own header for that step, with a status mark and how long
+it took:
+
+| Mark | Meaning |
+|---|---|
+| `✓` | Done |
+| `✗` | Failed. The frame turns red when the run is open. |
+| `…` | Running |
+| `∴` | Thinking |
+
+## Uninstall
+
+```sh
+pi remove git:github.com/campfireshuffle/pi-galette
+```
+
+## Compatibility
+
+Built for Pi 1.8.0. pi-galette checks Pi's internals at startup. If they've
+changed, it steps aside and Pi displays everything as usual.
+
+## License
+
+[MIT](LICENSE)
