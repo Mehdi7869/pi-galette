@@ -140,6 +140,44 @@ for (const build of builds) describe(build.name, () => {
     assert.match(lines.find(line => line.includes('read d.ts'))!, /^ ▸ ✓ read d\.ts/);
   });
 
+  test('Pi\'s expand-tools action opens and folds every run; tools keep their own expansion', t => {
+    const steps = [read('a.ts'), bash('ls'), read('b.ts')];
+    const transcript = chat(user('go'), steps[0]!, steps[1]!, says('Next.'), steps[2]!);
+    // The parts of InteractiveMode that Pi's own setToolsExpanded touches.
+    const mode = {
+      toolOutputExpanded: false,
+      loadedResourcesContainer: chat(),
+      chatContainer: transcript,
+      pendingMessagesContainer: chat(),
+      showStatus() {},
+    };
+    const native = (Pi.InteractiveMode.prototype as unknown as { setToolsExpanded(expanded: boolean): void }).setToolsExpanded;
+    const setToolsExpanded = (value: boolean) => native.call(mode, value);
+    const expanded = () => steps.map(step => (step as unknown as { expanded: boolean }).expanded);
+    install(t, { toolsExpanded: () => mode.toolOutputExpanded });
+    const frames = (lines: readonly string[]) => rows(lines).filter(line => line.includes('╭─▾')).length;
+    assert.equal(frames(transcript.render(W)), 0);
+
+    setToolsExpanded(true);
+    assert.equal(frames(transcript.render(W)), 2, 'every run opens');
+    assert.deepEqual(expanded(), [true, true, true], 'Pi expanded its tools as it always does');
+
+    const folded = transcript.render(W);
+    transcript.handleMouse(click(indexOf(folded, '╭─▾')));
+    assert.equal(frames(transcript.render(W)), 1, 'the mouse still folds one run');
+    assert.deepEqual(expanded(), [true, true, true], 'folding a run leaves tools alone');
+
+    setToolsExpanded(false);
+    assert.equal(frames(transcript.render(W)), 0, 'every run folds');
+    assert.deepEqual(expanded(), [false, false, false]);
+
+    transcript.handleMouse(click(indexOf(transcript.render(W), '▸')));
+    assert.equal(frames(transcript.render(W)), 1, 'the mouse still opens one run');
+    assert.deepEqual(expanded(), [false, false, false], 'opening a run leaves tools alone');
+    setToolsExpanded(true);
+    assert.equal(frames(transcript.render(W)), 2);
+  });
+
   test('a faint rule precedes every user message except the first', t => {
     install(t);
     const lines = chat(user('one'), says('a'), new Tui.Spacer(1), user('two'), says('b'), new Tui.Spacer(1), user('three')).render(W);

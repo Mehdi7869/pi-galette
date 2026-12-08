@@ -16,6 +16,7 @@ export default function galette(pi: Pi.ExtensionAPI): void {
       pi: Pi,
       tui: Tui,
       theme: () => ctx.ui.theme,
+      toolsExpanded: () => ctx.ui.getToolsExpanded(),
       notify: message => ctx.ui.notify(`pi-galette: ${message}`, 'warning'),
     });
   });

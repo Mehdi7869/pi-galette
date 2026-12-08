@@ -49,7 +49,7 @@ export function fixtures({ Pi, Tui }: Build) {
 
   const host = (overrides: Partial<Host> = {}): Host & { notices: string[] } => {
     const notices: string[] = [];
-    return { pi: Pi, tui: Tui, theme: () => theme, notify: message => notices.push(message), ...overrides, notices };
+    return { pi: Pi, tui: Tui, theme: () => theme, toolsExpanded: () => false, notify: message => notices.push(message), ...overrides, notices };
   };
 
   return {

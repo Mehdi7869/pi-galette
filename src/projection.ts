@@ -14,6 +14,8 @@ export type Host = {
   pi: Pick<typeof Pi, 'ToolExecutionComponent' | 'AssistantMessageComponent' | 'UserMessageComponent' | 'SkillInvocationMessageComponent'>;
   tui: Pick<typeof Tui, 'Container' | 'Spacer' | 'visibleWidth' | 'truncateToWidth'>;
   theme: () => Theme;
+  /** Pi's expand-tools state (Ctrl+O); every run follows it until the mouse overrides one. */
+  toolsExpanded: () => boolean;
   notify: (message: string) => void;
 };
 
@@ -95,7 +97,17 @@ export function installProjection(host: Host): (() => void) | undefined {
   const originalRender = proto.render;
   const originalMouse = proto.handleMouse;
   let active = true;
-  const open = new WeakSet<Component>();
+  // A run is open when Pi's tools are expanded, unless the mouse flipped one of its members.
+  // Each change of Pi's state clears the flips, so the key opens or folds every run.
+  // Lives as long as this install: a new session, /reload and dispose all start fresh.
+  let expanded = host.toolsExpanded();
+  let flipped = new WeakSet<Component>();
+  const followPi = () => {
+    const now = host.toolsExpanded();
+    if (now === expanded) return;
+    expanded = now;
+    flipped = new WeakSet();
+  };
   const runs = new WeakMap<Component, RunView>();
   const rules = new WeakMap<Component, Component>();
 
@@ -156,13 +168,13 @@ export function installProjection(host: Host): (() => void) | undefined {
     private innerHeight = 0;
 
     isOpen(): boolean {
-      return this.members.some(member => open.has(member));
+      return this.members.some(member => flipped.has(member)) !== expanded;
     }
 
     setOpen(value: boolean): void {
       for (const member of this.members) {
-        if (value) open.add(member);
-        else open.delete(member);
+        if (value !== expanded) flipped.add(member);
+        else flipped.delete(member);
       }
     }
 
@@ -284,6 +296,7 @@ export function installProjection(host: Host): (() => void) | undefined {
     if (!active || !this.children.some(isTranscript)) return originalRender.call(this, width);
     const source = this.children;
     try {
+      followPi();
       this.children = project(source, width);
       return originalRender.call(this, width);
     } catch (error) {
