@@ -9,7 +9,8 @@
 3. **Wrap, don't touch.** Pi's components render exactly as they do today.
    pi-galette only chooses between showing them and showing one-line rows, and
    draws a frame around them. It never restyles, strips or reformats their
-   output, in either state.
+   output, in either state. The one exception is a folded title: it is cut to
+   the row, and a self-render tool's box fill is left out.
 4. **Keep the surface area small.** Two guarded patches. Rendering falls back to
    native Pi; mouse handling doesn't (see below).
 
@@ -61,9 +62,13 @@ One click target, one line per step:
 ```
 
 - **Expander:** first row only.
-- **Status:** from the tool result: done, failed or still running.
-- **Title:** the first line of Pi's native header (`renderCall`), with its
-  colors, unchanged.
+- **Status:** from the tool result: done, failed or still running. A step
+  whose row Pi draws with a red `✗`, such as a Codemode script with a failed
+  nested call, is failed too.
+- **Title:** the first line of Pi's native header (`renderCall`) that has
+  visible text, rendered on one line, with its colors. Pi's `truncateToWidth`
+  cuts it at the row with an ellipsis. A tool that draws its own box (`edit`)
+  keeps its text colors but not the box's background fill.
 - **Meta:** the duration Pi reports, or `failed`.
 
 ### Open
@@ -82,11 +87,13 @@ they are.
 
 The projection lives in `src/projection.ts`. It patches two prototype methods:
 
-- `Container.prototype.render`, which builds runs and only acts on a container
-  that holds transcript components, and
+- `Container.prototype.render`, which builds runs and only acts on Pi's chat
+  container, and
 - `InteractiveMode.prototype.setToolsExpanded`, which calls Pi's own method and
   then opens or folds every run, so Pi's expand-tools key (Ctrl+O) works in
-  fullscreen and regular mode.
+  fullscreen and regular mode. It also learns which container is Pi's chat:
+  at install pi-galette calls `setToolsExpanded` with Pi's current state, a
+  no-op for Pi.
 
 Both are hashed by the guard on both builds and restored on dispose.
 
@@ -113,7 +120,8 @@ command runs. The tests render real components from both builds.
 The guard doesn't pin everything the projection reads:
 
 - private fields Pi assigns in constructors and in `updateResult`, such as
-  `isPartial`, `result`, `toolDefinition` and `hideThinkingBlock`,
+  `isPartial`, `result`, `toolDefinition`, `hideThinkingBlock` and
+  `chatContainer`,
 - the tool header renderers (`renderCall`), and
 - `Box` and `Text`, among others.
 
