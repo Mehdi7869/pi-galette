@@ -90,7 +90,7 @@ If a check fails, it installs nothing and Pi renders natively.
 
 It checks that:
 
-- the Pi classes it uses are exported,
+- the Pi classes and helpers it uses are exported,
 - `Container.prototype.render` is writable and no other copy is active, and
 - six Pi methods hash to known values.
 
@@ -104,17 +104,19 @@ command runs. The tests render real components from both builds.
 The guard doesn't pin everything the projection reads:
 
 - private fields Pi assigns in constructors and in `updateResult`, such as
-  `isPartial`, `result`, `toolDefinition` and `lastMessage`,
+  `isPartial`, `result`, `toolDefinition` and `hideThinkingBlock`,
 - the tool header renderers (`renderCall`), and
-- `Box` and `Text`.
+- `Box` and `Text`, among others.
 
 It checks no object shapes. A change there passes the guard.
 
 ### After the guard
 
-A `try`/`catch` around the projected render covers the rest. If rendering a
-run throws, pi-galette uninstalls itself, warns, and renders that frame with
-Pi's own render. From then on Pi renders natively. A change that doesn't throw,
+A `try`/`catch` around the projected render covers the rest. If projecting or
+rendering the transcript throws, pi-galette uninstalls itself, warns, and
+renders that frame with Pi's own render. Pi then renders natively until the
+next session starts (a new session, a resume or `/reload`), when pi-galette
+installs again. A change that doesn't throw,
 such as a renamed field, isn't caught and can show a wrong row.
 
 Mouse handling has no fallback. Pi sends clicks to the runs it last drew. If a
