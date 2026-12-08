@@ -11,10 +11,10 @@ import type { Component, Container, TuiMouseEvent, TuiMouseEventResult } from '@
 type Theme = Pi.Theme;
 
 export type Host = {
-  pi: Pick<typeof Pi, 'ToolExecutionComponent' | 'AssistantMessageComponent' | 'UserMessageComponent' | 'SkillInvocationMessageComponent'>;
+  pi: Pick<typeof Pi, 'ToolExecutionComponent' | 'AssistantMessageComponent' | 'UserMessageComponent' | 'SkillInvocationMessageComponent' | 'InteractiveMode'>;
   tui: Pick<typeof Tui, 'Container' | 'Spacer' | 'visibleWidth' | 'truncateToWidth'>;
   theme: () => Theme;
-  /** Pi's expand-tools state (Ctrl+O); every run follows it until the mouse overrides one. */
+  /** Pi's expand-tools state (Ctrl+O), read at install and around each setToolsExpanded call. */
   toolsExpanded: () => boolean;
   notify: (message: string) => void;
 };
@@ -47,6 +47,7 @@ export const KNOWN_SIGNATURES = new Set([
     '8574673e7c3420175838e00bffa63865073722d0310153850a47c2d007ebc920',
     '569f936dbb06a10f27cc4f8ca79a20e1f02d35cfc1af3ef46575d8324654797a',
     '459e35194d5d6a0c57f2014f286adf578e3c846b63472bf3b2f394c89d8817fb',
+    'e8f44ff247c4643aac2b92c0c75cec5d95eaec7593925821bedd28a527511525',
   ].join(':'), // Pi 1.8.0 (dist)
   [
     '74e886d040f347cec37d163695cfb7d087c1e8bc3a5a36f2246b9191f66bb83f',
@@ -55,11 +56,14 @@ export const KNOWN_SIGNATURES = new Set([
     '6e6127c6fbe81dc818a1858dec595a761df5544a6fa80723b7120a96ed1ac578',
     'c3e31d850eea73c065af849aa09137013b94437d66cc4ac85e687063379199e4',
     '1360563a5ebd3ce35aa4c13b83ede21eb80b8ce0bde448e31e22c55824223a2c',
+    '90657218f5fe0c5f73c81b5925d3f5690b4084dcb25439614b71ae822a8db6ed',
   ].join(':'), // Pi 1.8.0 (bundled CLI)
 ]);
 
+type ModeProto = { setToolsExpanded(expanded: boolean): void };
+
 function dependencies(host: Host): unknown[] {
-  const { ToolExecutionComponent, AssistantMessageComponent } = host.pi;
+  const { ToolExecutionComponent, AssistantMessageComponent, InteractiveMode } = host.pi;
   return [
     host.tui.Container.prototype.render,
     host.tui.Container.prototype.handleMouse,
@@ -67,6 +71,7 @@ function dependencies(host: Host): unknown[] {
     (ToolExecutionComponent.prototype as unknown as { updateDisplay: unknown }).updateDisplay,
     AssistantMessageComponent.prototype.render,
     AssistantMessageComponent.prototype.updateContent,
+    (InteractiveMode?.prototype as unknown as ModeProto | undefined)?.setToolsExpanded,
   ];
 }
 
@@ -80,34 +85,40 @@ const ownerKey = Symbol.for('pi-galette/owner');
 
 /** Install the projection. Returns a dispose function, or undefined when Pi's shapes differ. */
 export function installProjection(host: Host): (() => void) | undefined {
-  const { ToolExecutionComponent, AssistantMessageComponent, UserMessageComponent, SkillInvocationMessageComponent } = host.pi;
+  const { ToolExecutionComponent, AssistantMessageComponent, UserMessageComponent, SkillInvocationMessageComponent, InteractiveMode } = host.pi;
   const { Container, Spacer, visibleWidth, truncateToWidth } = host.tui;
-  if ([ToolExecutionComponent, AssistantMessageComponent, UserMessageComponent, SkillInvocationMessageComponent, Container, Spacer, visibleWidth, truncateToWidth].some(value => typeof value !== 'function')) {
+  if ([InteractiveMode, ToolExecutionComponent, AssistantMessageComponent, UserMessageComponent, SkillInvocationMessageComponent, Container, Spacer, visibleWidth, truncateToWidth].some(value => typeof value !== 'function')) {
     host.notify('Pi exports differ from 1.8.0; Pi renders natively');
     return undefined;
   }
   const proto = Container.prototype as Container & { [ownerKey]?: unknown };
   const descriptor = Object.getOwnPropertyDescriptor(proto, 'render');
+  const modeProto = InteractiveMode.prototype as unknown as ModeProto;
+  const modeDescriptor = Object.getOwnPropertyDescriptor(modeProto, 'setToolsExpanded');
   const sig = signature(host);
-  if (proto[ownerKey] || !descriptor?.writable || !sig || !KNOWN_SIGNATURES.has(sig)) {
+  if (proto[ownerKey] || !descriptor?.writable || !modeDescriptor?.writable || !sig || !KNOWN_SIGNATURES.has(sig)) {
     host.notify(proto[ownerKey] ? 'another copy is already active' : 'Pi internals differ from 1.8.0; Pi renders natively');
     return undefined;
   }
 
   const originalRender = proto.render;
   const originalMouse = proto.handleMouse;
+  const originalSetToolsExpanded = modeProto.setToolsExpanded;
   let active = true;
   // A run is open when Pi's tools are expanded, unless the mouse flipped one of its members.
-  // Each change of Pi's state clears the flips, so the key opens or folds every run.
-  // Lives as long as this install: a new session, /reload and dispose all start fresh.
+  // Every setToolsExpanded call that changes Pi's state (Ctrl+O, ctx.ui.setToolsExpanded) sets
+  // `expanded` and clears the flips, so the key opens or folds every run. Both live as long as
+  // this install: a new session, /reload and dispose all start fresh.
   let expanded = host.toolsExpanded();
   let flipped = new WeakSet<Component>();
-  const followPi = () => {
-    const now = host.toolsExpanded();
-    if (now === expanded) return;
-    expanded = now;
+  function setToolsExpanded(this: ModeProto, value: boolean): void {
+    const before = host.toolsExpanded();
+    originalSetToolsExpanded.call(this, value);
+    const after = host.toolsExpanded();
+    if (!active || after === before) return;
+    expanded = after;
     flipped = new WeakSet();
-  };
+  }
   const runs = new WeakMap<Component, RunView>();
   const rules = new WeakMap<Component, Component>();
 
@@ -296,7 +307,6 @@ export function installProjection(host: Host): (() => void) | undefined {
     if (!active || !this.children.some(isTranscript)) return originalRender.call(this, width);
     const source = this.children;
     try {
-      followPi();
       this.children = project(source, width);
       return originalRender.call(this, width);
     } catch (error) {
@@ -312,11 +322,13 @@ export function installProjection(host: Host): (() => void) | undefined {
   function dispose(): void {
     active = false;
     if (proto.render === render) Object.defineProperty(proto, 'render', descriptor!);
+    if (modeProto.setToolsExpanded === setToolsExpanded) Object.defineProperty(modeProto, 'setToolsExpanded', modeDescriptor!);
     if (proto[ownerKey] === dispose) delete proto[ownerKey];
   }
 
   Object.defineProperty(proto, ownerKey, { value: dispose, configurable: true });
   proto.render = render;
+  modeProto.setToolsExpanded = setToolsExpanded;
   return dispose;
 }
 

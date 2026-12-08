@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import type { Container } from '@earendil-works/pi-tui';
 import { formatDuration, installProjection } from '../src/projection.ts';
 import { builds, click, fixtures, theme } from './fixtures.ts';
 
@@ -140,10 +141,9 @@ for (const build of builds) describe(build.name, () => {
     assert.match(lines.find(line => line.includes('read d.ts'))!, /^ ▸ ✓ read d\.ts/);
   });
 
-  test('Pi\'s expand-tools action opens and folds every run; tools keep their own expansion', t => {
-    const steps = [read('a.ts'), bash('ls'), read('b.ts')];
-    const transcript = chat(user('go'), steps[0]!, steps[1]!, says('Next.'), steps[2]!);
-    // The parts of InteractiveMode that Pi's own setToolsExpanded touches.
+  const frames = (lines: readonly string[]) => rows(lines).filter(line => line.includes('╭─▾')).length;
+  /** The parts of InteractiveMode that Pi's own setToolsExpanded touches, driven through Pi's method. */
+  const interactive = (transcript: Container) => {
     const mode = {
       toolOutputExpanded: false,
       loadedResourcesContainer: chat(),
@@ -151,11 +151,16 @@ for (const build of builds) describe(build.name, () => {
       pendingMessagesContainer: chat(),
       showStatus() {},
     };
-    const native = (Pi.InteractiveMode.prototype as unknown as { setToolsExpanded(expanded: boolean): void }).setToolsExpanded;
-    const setToolsExpanded = (value: boolean) => native.call(mode, value);
+    const proto = () => Pi.InteractiveMode.prototype as unknown as { setToolsExpanded(expanded: boolean): void };
+    return { mode, setToolsExpanded: (value: boolean) => proto().setToolsExpanded.call(mode, value) };
+  };
+
+  test('Pi\'s expand-tools action opens and folds every run; tools keep their own expansion', t => {
+    const steps = [read('a.ts'), bash('ls'), read('b.ts')];
+    const transcript = chat(user('go'), steps[0]!, steps[1]!, says('Next.'), steps[2]!);
+    const { mode, setToolsExpanded } = interactive(transcript);
     const expanded = () => steps.map(step => (step as unknown as { expanded: boolean }).expanded);
     install(t, { toolsExpanded: () => mode.toolOutputExpanded });
-    const frames = (lines: readonly string[]) => rows(lines).filter(line => line.includes('╭─▾')).length;
     assert.equal(frames(transcript.render(W)), 0);
 
     setToolsExpanded(true);
@@ -176,6 +181,26 @@ for (const build of builds) describe(build.name, () => {
     assert.deepEqual(expanded(), [false, false, false], 'opening a run leaves tools alone');
     setToolsExpanded(true);
     assert.equal(frames(transcript.render(W)), 2);
+  });
+
+  test('two expand-tools actions before one render fold every run', t => {
+    const transcript = chat(user('go'), read('a.ts'), says('Next.'), read('b.ts'));
+    const { mode, setToolsExpanded } = interactive(transcript);
+    install(t, { toolsExpanded: () => mode.toolOutputExpanded });
+    transcript.handleMouse(click(indexOf(transcript.render(W), 'read b.ts')));
+    assert.equal(frames(transcript.render(W)), 1, 'the mouse opens one run');
+
+    setToolsExpanded(true);
+    setToolsExpanded(false);
+    assert.equal(frames(transcript.render(W)), 0, 'Pi is collapsed, so every run folds');
+
+    setToolsExpanded(true);
+    transcript.handleMouse(click(indexOf(transcript.render(W), '╭─▾')));
+    setToolsExpanded(true);
+    assert.equal(frames(transcript.render(W)), 1, 'a call that changes nothing keeps the mouse fold');
+    setToolsExpanded(false);
+    setToolsExpanded(true);
+    assert.equal(frames(transcript.render(W)), 2, 'Pi is expanded, so every run opens');
   });
 
   test('a faint rule precedes every user message except the first', t => {
@@ -205,10 +230,14 @@ for (const build of builds) describe(build.name, () => {
   test('dispose restores native rendering byte for byte', () => {
     const transcript = chat(user('go'), thinking(), read('a.ts'), says('ok'), new Tui.Spacer(1), user('again'));
     const native = [...transcript.render(W)];
+    const mode = Pi.InteractiveMode.prototype;
+    const modeDescriptor = Object.getOwnPropertyDescriptor(mode, 'setToolsExpanded');
     const dispose = installProjection(host())!;
     assert.notDeepEqual([...transcript.render(W)], native);
+    assert.notEqual(Object.getOwnPropertyDescriptor(mode, 'setToolsExpanded')!.value, modeDescriptor!.value);
     dispose();
     assert.deepEqual([...transcript.render(W)], native);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(mode, 'setToolsExpanded'), modeDescriptor, 'setToolsExpanded restored exactly');
   });
 
   test('the guard steps aside when Pi\'s shapes differ', () => {
@@ -220,11 +249,20 @@ for (const build of builds) describe(build.name, () => {
     const transcript = chat(user('go'), thinking(), read('a.ts'), says('ok'));
     const native = [...transcript.render(W)];
     const original = Tui.Container.prototype.render;
+    const setToolsExpanded = Object.getOwnPropertyDescriptor(Pi.InteractiveMode.prototype, 'setToolsExpanded');
     const h = host({ pi: { ...Pi, AssistantMessageComponent: Changed } });
     assert.equal(installProjection(h), undefined);
     assert.equal(Tui.Container.prototype.render, original, 'nothing installed');
+    assert.deepEqual(Object.getOwnPropertyDescriptor(Pi.InteractiveMode.prototype, 'setToolsExpanded'), setToolsExpanded, 'nothing installed');
     assert.deepEqual([...transcript.render(W)], native);
     assert.deepEqual(h.notices, ['Pi internals differ from 1.8.0; Pi renders natively']);
+
+    class ChangedMode extends Pi.InteractiveMode {}
+    (ChangedMode.prototype as unknown as { setToolsExpanded(expanded: boolean): void }).setToolsExpanded = function (this: never, expanded: boolean) {
+      setToolsExpanded!.value.call(this, expanded);
+    };
+    assert.equal(installProjection(host({ pi: { ...Pi, InteractiveMode: ChangedMode } })), undefined, 'a changed setToolsExpanded trips the guard');
+    assert.equal(Tui.Container.prototype.render, original, 'neither patch installs');
   });
 
   test('only one copy installs at a time', t => {
