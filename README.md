@@ -33,6 +33,7 @@ moves out of order.
 
 - **Click a run** to open it.
 - **Click the `▾` edge** to fold it again.
+- **Press Ctrl+O** (Pi's expand-tools key) to open or fold every run.
 - **Inside a run**, Pi works as usual: click a tool to see its full output, or
   click `Thinking...` to read it.
 

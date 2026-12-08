@@ -10,7 +10,7 @@
    pi-galette only chooses between showing them and showing one-line rows, and
    draws a frame around them. It never restyles, strips or reformats their
    output, in either state.
-4. **Keep the surface area small.** One guarded seam. Rendering falls back to
+4. **Keep the surface area small.** Two guarded patches. Rendering falls back to
    native Pi; mouse handling doesn't (see below).
 
 ## How Pi renders a transcript
@@ -80,8 +80,15 @@ transcript-level projection: at render time, consecutive step components are
 presented through a run, and the chat container's own children are left as
 they are.
 
-The projection lives in `src/projection.ts`. It replaces `Container.render` on
-the prototype and only acts on a container that holds transcript components.
+The projection lives in `src/projection.ts`. It patches two prototype methods:
+
+- `Container.prototype.render`, which builds runs and only acts on a container
+  that holds transcript components, and
+- `InteractiveMode.prototype.setToolsExpanded`, which calls Pi's own method and
+  then opens or folds every run, so Pi's expand-tools key (Ctrl+O) works in
+  fullscreen and regular mode.
+
+Both are hashed by the guard on both builds and restored on dispose.
 
 ### The guard
 
@@ -91,13 +98,15 @@ If a check fails, it installs nothing and Pi renders natively.
 It checks that:
 
 - the Pi classes and helpers it uses are exported,
-- `Container.prototype.render` is writable and no other copy is active, and
-- six Pi methods hash to known values.
+- `Container.prototype.render` and `InteractiveMode.prototype.setToolsExpanded`
+  are writable and no other copy is active, and
+- seven Pi methods hash to known values.
 
-The six methods are `Container.render`, `Container.handleMouse`,
+The seven methods are `Container.render`, `Container.handleMouse`,
 `ToolExecutionComponent.render`, `ToolExecutionComponent.updateDisplay`,
-`AssistantMessageComponent.render` and
-`AssistantMessageComponent.updateContent`. `KNOWN_SIGNATURES` holds their
+`AssistantMessageComponent.render`,
+`AssistantMessageComponent.updateContent` and
+`InteractiveMode.setToolsExpanded`. `KNOWN_SIGNATURES` holds their
 hashes for both of Pi's builds: `dist` for SDK users and the bundle the `pi`
 command runs. The tests render real components from both builds.
 
@@ -124,7 +133,5 @@ run's `handleMouse` throws, the error reaches Pi.
 
 ## Not built yet
 
-- Keyboard: Pi's expand-tools key doesn't open or fold runs, and runs only
-  respond to the mouse in fullscreen mode.
 - Cancellation, retries, approvals, Codemode's nested calls, images and
   branches, checked by hand.
