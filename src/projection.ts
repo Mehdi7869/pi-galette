@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type * as Pi from '@earendil-works/pi-coding-agent';
 import type * as Tui from '@earendil-works/pi-tui';
 import type { Component, Container, TuiMouseEvent, TuiMouseEventResult } from '@earendil-works/pi-tui';
+import { HEADER_LINE_WIDTH, type Header, renderCapturing } from './headers.ts';
 
 /**
  * Two guarded patches: the chat container's render, where consecutive step components are
@@ -21,14 +22,6 @@ export type Host = {
 };
 
 // Private Pi 1.8.0 state read by the projection. The guard below pins the code that shapes it.
-type ToolState = {
-  isPartial: boolean;
-  result?: { isError?: boolean; durationMs?: number };
-  toolDefinition?: { renderShell?: 'default' | 'self' };
-  contentBox: Container;
-  selfRenderContainer: Container;
-  contentText: { text: string };
-};
 type AssistantState = {
   hideThinkingBlock: boolean;
   contentContainer: Container;
@@ -84,8 +77,6 @@ export function signature(host: Host): string | undefined {
 }
 
 const ownerKey = Symbol.for('pi-galette/owner');
-// Wider than any row, so Pi's header renders on one line before it is cut to the row.
-const ONE_LINE = 1000;
 
 /** Install the projection. Returns a dispose function, or undefined when Pi's shapes differ. */
 export function installProjection(host: Host): (() => void) | undefined {
@@ -157,18 +148,14 @@ export function installProjection(host: Host): (() => void) | undefined {
     return unfill(line).replace(/^ +/, '').replace(/ +$/, '');
   }
 
+  /** A box line without its fill: the background Pi paints behind a header, and its padding. */
+  const unfill = (line: string) => line.replace(/^\x1b\[[\d;]*m/, '').replace(/\x1b\[49m$/, '');
+
   /** Pi's call header on one line: rendered wide enough not to wrap, and cut to the row later. */
-  function toolTitle(tool: Component): string {
-    // pi-private: read:ToolExecutionComponent.toolDefinition, read:ToolExecutionComponent.contentText, read:ToolExecutionComponent.selfRenderContainer, read:ToolExecutionComponent.contentBox
-    const state = tool as unknown as ToolState;
-    if (!state.toolDefinition) return state.contentText.text.split('\n')[0] ?? '';
-    if (state.toolDefinition.renderShell === 'self') {
-      // The tool draws its own box: keep the text and its colors, drop the box's fill.
-      const header = state.selfRenderContainer.children[0];
-      return header ? firstLine(header.render(ONE_LINE), line => line.replace(/^\x1b\[[\d;]*m/, '').replace(/\x1b\[49m$/, '')) : '';
-    }
-    const header = state.contentBox.children[0];
-    return header ? firstLine(header.render(ONE_LINE)) : '';
+  const owner = {};
+  function oneLine(header: Header): string {
+    const render = (inner: Component) => firstLine(inner.render(HEADER_LINE_WIDTH), header.selfRender ? unfill : undefined);
+    return header.oneLine(owner, host.theme().fg('toolTitle', 'x'), render);
   }
 
   function thinkingTitle(assistant: Component, width: number): string {
@@ -178,19 +165,39 @@ export function installProjection(host: Host): (() => void) | undefined {
   }
 
   type Step = { status: 'done' | 'failed' | 'running' | 'thinking'; title: string; meta?: string };
+  type Member = { lines: readonly string[]; header?: Header };
 
-  function stepOf(child: Component, width: number): Step {
-    if (child instanceof AssistantMessageComponent) return { status: 'thinking', title: thinkingTitle(child, width) };
-    // pi-private: read:ToolExecutionComponent.isPartial, read:ToolExecutionComponent.result
-    const state = child as unknown as ToolState;
-    const title = toolTitle(child);
-    if (state.isPartial) return { status: 'running', title };
-    // Pi's row shows a failure, e.g. a nested Codemode call it draws as a red ✗.
-    const failure = host.theme().fg('error', '✗');
-    if (state.result?.isError || child.render(width).some(line => line.includes(failure))) return { status: 'failed', title, meta: 'failed' };
-    const ms = state.result?.durationMs;
-    return { status: 'done', title, meta: ms === undefined ? undefined : formatDuration(ms) };
+  /** The background Pi paints behind a tool's row in each state, if the theme tells them apart. */
+  function background(line: string): 'running' | 'failed' | undefined {
+    const theme = host.theme();
+    const open = (name: 'toolPendingBg' | 'toolSuccessBg' | 'toolErrorBg') => theme.bg(name, '').replace(/\x1b\[49m$/, '');
+    const [pending, success, error] = [open('toolPendingBg'), open('toolSuccessBg'), open('toolErrorBg')];
+    if (error && error !== pending && error !== success && line.startsWith(error)) return 'failed';
+    if (pending && pending !== success && line.startsWith(pending)) return 'running';
+    return undefined;
   }
+
+  function stepOf(child: Component, member: Member, width: number): Step {
+    if (child instanceof AssistantMessageComponent) return { status: 'thinking', title: thinkingTitle(child, width) };
+    const { lines, header } = member;
+    // Failure first: Pi's own row shows it, e.g. a nested Codemode call it draws as a red ✗, even while running.
+    const drawnFailed = lines.some(line => line.includes(host.theme().fg('error', '✗')));
+    if (!header) {
+      // No renderCall reached the wrapper: read the header line and status from Pi's own render.
+      const line = lines.find(candidate => stripTerminalSequences(candidate).trim() !== '') ?? '';
+      const title = firstLine([unfill(line)]);
+      const status = drawnFailed ? 'failed' : background(line) ?? 'done';
+      return status === 'failed' ? { status, title, meta: 'failed' } : { status, title };
+    }
+    const title = oneLine(header);
+    const { isPartial, isError, durationMs } = header.context;
+    if (isError || drawnFailed) return { status: 'failed', title, meta: 'failed' };
+    if (isPartial) return { status: 'running', title };
+    return { status: 'done', title, meta: durationMs === undefined ? undefined : formatDuration(durationMs) };
+  }
+
+  const capture = (member: Component, width: number): Member =>
+    member instanceof ToolExecutionComponent ? renderCapturing(member, width) : { lines: member.render(width) };
 
   class RunView implements Component {
     members: Component[] = [];
@@ -212,7 +219,10 @@ export function installProjection(host: Host): (() => void) | undefined {
     render(width: number): readonly string[] {
       const theme = host.theme();
       const innerWidth = Math.max(1, width - 2);
-      const steps = this.members.filter(member => member.render(innerWidth).length > 0).map(member => stepOf(member, innerWidth));
+      const steps = this.members.flatMap(member => {
+        const captured = capture(member, innerWidth);
+        return captured.lines.length > 0 ? [stepOf(member, captured, innerWidth)] : [];
+      });
       if (this.isOpen()) {
         this.setOpen(true);
         this.inner.children = this.members;
@@ -234,11 +244,19 @@ export function installProjection(host: Host): (() => void) | undefined {
     private row(theme: Theme, step: Step, first: boolean, width: number): string {
       const glyph = { done: theme.fg('success', '✓'), failed: theme.fg('error', '✗'), running: theme.fg('dim', '…'), thinking: theme.fg('dim', '∴') }[step.status];
       const prefix = ` ${first ? theme.fg('dim', '▸') : ' '} ${glyph} `;
-      const metaWidth = step.meta ? visibleWidth(step.meta) + 2 : 0;
-      const room = Math.max(1, width - 5 - metaWidth - 1);
-      const title = visibleWidth(step.title) > room ? truncateToWidth(step.title, room, '…') : step.title;
-      const gap = ' '.repeat(Math.max(2, width - 5 - visibleWidth(title) - visibleWidth(step.meta ?? '') - 1));
-      const row = step.meta ? prefix + title + gap + theme.fg(step.status === 'failed' ? 'error' : 'dim', step.meta) : prefix + title;
+      const meta = step.meta ? theme.fg(step.status === 'failed' ? 'error' : 'dim', step.meta) : '';
+      const metaWidth = step.meta ? visibleWidth(step.meta) : 0;
+      // The row ends one column short of the width, the meta right-aligned there with two spaces
+      // before it. The title gives way first: it is cut, then dropped, before the meta is cut.
+      const room = width - 1 - 5;
+      const titleRoom = metaWidth ? room - metaWidth - 2 : room;
+      let row: string;
+      if (titleRoom >= 1) {
+        const title = visibleWidth(step.title) > titleRoom ? truncateToWidth(step.title, titleRoom, '…') : step.title;
+        row = metaWidth ? prefix + title + ' '.repeat(room - visibleWidth(title) - metaWidth) + meta : prefix + title;
+      } else {
+        row = prefix + ' '.repeat(Math.max(0, room - metaWidth)) + meta;
+      }
       return visibleWidth(row) > width ? truncateToWidth(row, width, '') : row;
     }
 

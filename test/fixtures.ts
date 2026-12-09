@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as DistPi from '@earendil-works/pi-coding-agent';
 import * as DistTui from '@earendil-works/pi-tui';
 import type { Component, Container, TuiMouseEvent } from '@earendil-works/pi-tui';
+import { wrapRenderers } from '../src/headers.ts';
 import { installProjection, type Host } from '../src/projection.ts';
 
 type PiModule = typeof DistPi;
@@ -33,8 +34,9 @@ export function fixtures({ Pi, Tui }: Build) {
   const assistant = (content: unknown[], stopReason: string) =>
     new Pi.AssistantMessageComponent({ role: 'assistant', content, stopReason } as never, true);
 
+  // Pi hands every tool component the renderers its resolvers return, pi-galette's wrapper included.
   const tool = (name: string, args: Record<string, unknown>, definition: unknown, outcome: Outcome) => {
-    const component = new Pi.ToolExecutionComponent(name, `${name}-${Math.random()}`, args, {}, definition as never, ui, cwd);
+    const component = new Pi.ToolExecutionComponent(name, `${name}-${Math.random()}`, args, {}, wrapRenderers(definition as never), ui, cwd);
     component.markExecutionStarted();
     component.setArgsComplete();
     if (outcome !== 'running') {

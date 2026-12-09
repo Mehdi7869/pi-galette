@@ -1,5 +1,6 @@
 import * as Pi from '@earendil-works/pi-coding-agent';
 import * as Tui from '@earendil-works/pi-tui';
+import { wrapRenderers } from './headers.ts';
 import { installProjection } from './projection.ts';
 
 export default function galette(pi: Pi.ExtensionAPI): void {
@@ -8,6 +9,10 @@ export default function galette(pi: Pi.ExtensionAPI): void {
     dispose?.();
     dispose = undefined;
   };
+
+  // Pass-through: every call header Pi draws goes through a delegate that keeps its context.
+  // While inactive, Pi's own renderers are returned untouched.
+  pi.registerToolRenderer((_toolName, next) => (dispose ? wrapRenderers(next()) : next()));
 
   pi.on('session_start', (_event, ctx) => {
     stop();

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Container } from '@earendil-works/pi-tui';
+import { HEADER_LINE_WIDTH, renderCapturing } from '../src/headers.ts';
 import { formatDuration, installProjection } from '../src/projection.ts';
 import { builds, click, fixtures, theme } from './fixtures.ts';
 
@@ -98,6 +99,29 @@ for (const build of builds) describe(build.name, () => {
     assert.match(plain(lines[3]!), /^   ✗ edit src\/c\.ts +failed$/);
   });
 
+  test('a header renders on one line once per change, never every frame', t => {
+    install(t);
+    const step = bash(`echo ${'x'.repeat(100)} tail`, 'running');
+    const header = renderCapturing(step, W - 2).header!;
+    const widths: number[] = [];
+    const inner = header.inner;
+    const render = inner.render.bind(inner);
+    inner.render = (width: number) => { widths.push(width); return render(width); };
+    const transcript = chat(step);
+    const wide = () => widths.filter(width => width > W).length;
+    for (let frame = 0; frame < 50; frame++) transcript.render(W);
+    assert.equal(wide(), 1, 'one one-line render over 50 frames');
+    step.updateResult({ content: [{ type: 'text', text: 'ok' }], isError: false, durationMs: 5 } as never);
+    header.inner.render = (width: number) => { widths.push(width); return render(width); };
+    for (let frame = 0; frame < 50; frame++) transcript.render(W);
+    assert.equal(wide(), 2, 'again once after Pi renders the call again');
+    transcript.invalidate();
+    for (let frame = 0; frame < 50; frame++) transcript.render(W);
+    assert.equal(wide(), 3, 'and once after an invalidate');
+    assert.ok(widths.every(width => width <= HEADER_LINE_WIDTH), 'never wider than the named bound');
+    for (const width of [20, 60, 200]) for (const line of transcript.render(width)) assert.ok(Tui.visibleWidth(line) <= width);
+  });
+
   test('folded rows never exceed their width', t => {
     install(t);
     const transcript = chat(thinking(), edit('src/a.ts', { isError: true }), bash('npm test', { durationMs: 3_723_000 }), bash('sleep 1', 'running'), read('src/upload.ts'));
@@ -115,6 +139,34 @@ for (const build of builds) describe(build.name, () => {
     const lines = chat(failed, ok).render(W);
     assert.ok(lines[1]!.includes(theme.fg('error', '✗')), JSON.stringify(plain(lines[1]!)));
     assert.ok(lines[2]!.includes(theme.fg('success', '✓')), JSON.stringify(plain(lines[2]!)));
+  });
+
+  test('a running step Pi already marks failed folds to ✗, and its open frame is red', t => {
+    install(t);
+    const step = codemode('await tools.bash({ command: "false" }); await tools.read({ path: "a.ts" })', 'running');
+    const calls = [{ id: 'c/1', name: 'bash', args: '{"command":"false"}', status: 'error', durationMs: 7 }, { id: 'c/2', name: 'read', args: '{}', status: 'running' }];
+    step.updateResult({ content: [{ type: 'text', text: '' }], isError: false, details: { calls } } as never, true);
+    t.after(() => step.updateResult({ content: [{ type: 'text', text: '' }], isError: true, details: { calls } } as never)); // stops Pi's elapsed timer
+    assert.ok(step.render(W - 2).some(line => line.includes(theme.fg('error', '✗'))), 'Pi draws the nested failure while running');
+    const transcript = chat(step);
+    const lines = transcript.render(W);
+    assert.ok(lines[1]!.includes(theme.fg('error', '✗')), JSON.stringify(plain(lines[1]!)));
+    assert.ok(lines[1]!.endsWith(theme.fg('error', 'failed')));
+    transcript.handleMouse(click(1));
+    assert.ok(transcript.render(W)[1]!.startsWith(theme.fg('error', '╭─')), 'the open frame is red');
+  });
+
+  test('at narrow widths the title goes before the status meta is cut', t => {
+    install(t);
+    const transcript = chat(bash('npm test', { isError: true, output: 'boom' }), read('src/upload.ts', { durationMs: 200 }));
+    const at = (width: number) => rows(transcript.render(width)).slice(1);
+    assert.deepEqual(at(12), [' ▸ ✗ failed', '   ✓   0.2s'], 'no room for a title: the meta stays whole');
+    assert.deepEqual(at(11), [' ▸ ✗ failed', '   ✓  0.2s']);
+    assert.deepEqual(at(16), [' ▸ ✗ $…  failed', '   ✓ rea…  0.2s']);
+    for (let width = 12; width <= 40; width++) {
+      const [failed, done] = at(width);
+      assert.ok(failed!.endsWith('failed') && done!.endsWith('0.2s'), `${width}: ${JSON.stringify([failed, done])}`);
+    }
   });
 
   test('a container other than Pi\'s chat renders natively', t => {
@@ -356,14 +408,14 @@ for (const build of builds) describe(build.name, () => {
   });
 
   test('a projection error falls back to native rendering', () => {
-    const broken = read('a.ts');
-    (broken as unknown as { contentBox: unknown }).contentBox = undefined;
-    const transcript = chat(user('go'), broken);
+    const transcript = chat(user('go'), read('a.ts'));
     const native = [...transcript.render(W)];
     const original = Tui.Container.prototype.render;
-    const h = host();
+    let broken = false;
+    const h = host({ theme: () => { if (broken) throw new Error('theme gone'); return theme; } });
     installProjection(h);
     adopt(transcript);
+    broken = true;
     assert.deepEqual([...transcript.render(W)], native);
     assert.equal(Tui.Container.prototype.render, original, 'uninstalled');
     assert.equal(h.notices.length, 1);

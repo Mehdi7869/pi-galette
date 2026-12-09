@@ -1,16 +1,10 @@
 [
-  { "id": "patch:chat.render", "kind": "patch", "what": "render of Pi's chat container, where runs are built" },
-  { "id": "patch:InteractiveMode.setToolsExpanded", "kind": "patch", "what": "Pi's expand-tools action, to open or fold every run and learn the chat container" },
-  { "id": "read:InteractiveMode.chatContainer", "kind": "read", "what": "which container is Pi's chat" },
-  { "id": "read:InteractiveMode.toolOutputExpanded", "kind": "read", "what": "Pi's expand-tools state around its own call" },
-  { "id": "read:ToolExecutionComponent.isPartial", "kind": "read", "what": "a tool still running" },
-  { "id": "read:ToolExecutionComponent.result", "kind": "read", "what": "a tool's isError and durationMs" },
-  { "id": "read:ToolExecutionComponent.toolDefinition", "kind": "read", "what": "whether a tool has renderers and draws its own box" },
-  { "id": "read:ToolExecutionComponent.contentBox", "kind": "read", "what": "the call header of a default-shell tool" },
-  { "id": "read:ToolExecutionComponent.selfRenderContainer", "kind": "read", "what": "the call header of a self-render tool" },
-  { "id": "read:ToolExecutionComponent.contentText", "kind": "read", "what": "the title of a tool without renderers" },
-  { "id": "read:AssistantMessageComponent.hideThinkingBlock", "kind": "read", "what": "Pi folds thinking for this message" },
-  { "id": "read:AssistantMessageComponent.lastMessage", "kind": "read", "what": "the message's content blocks and stop reason" },
-  { "id": "read:AssistantMessageComponent.contentContainer", "kind": "read", "what": "the hidden-thinking label" },
-  { "id": "read:method-source-hashes", "kind": "read", "what": "the source text of seven Pi methods, hashed by the guard" }
+  {"id": "patch:chat.render", "kind": "patch", "what": "render of Pi's chat container, where runs are built"},
+  {"id": "patch:InteractiveMode.setToolsExpanded", "kind": "patch", "what": "Pi's expand-tools action, to open or fold every run and learn the chat container"},
+  {"id": "read:InteractiveMode.chatContainer", "kind": "read", "what": "which container is Pi's chat"},
+  {"id": "read:InteractiveMode.toolOutputExpanded", "kind": "read", "what": "Pi's expand-tools state around its own call"},
+  {"id": "read:AssistantMessageComponent.hideThinkingBlock", "kind": "read", "what": "Pi folds thinking for this message"},
+  {"id": "read:AssistantMessageComponent.lastMessage", "kind": "read", "what": "the message's content blocks and stop reason"},
+  {"id": "read:AssistantMessageComponent.contentContainer", "kind": "read", "what": "the hidden-thinking label"},
+  {"id": "read:method-source-hashes", "kind": "read", "what": "the source text of seven Pi methods, hashed by the guard"}
 ]
