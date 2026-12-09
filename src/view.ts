@@ -17,7 +17,8 @@ const LEADING_MARKS = /^(?:\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\))+/;
 /**
  * Which runs are open. A run is open when Pi's tools are expanded, unless the mouse flipped one of
  * its members. Every setToolsExpanded call that changes Pi's state (Ctrl+O, ctx.ui.setToolsExpanded)
- * sets `expanded` and clears the flips, so the key opens or folds every run. Lifetime: one install;
+ * sets `expanded` and clears the flips, so the key opens or folds every run. A thinking-only message
+ * that gains text becomes parts, and its thinking parts keep its flip. Lifetime: one install;
  * a new session, /reload and dispose all start fresh.
  */
 export class OpenState {
@@ -37,6 +38,11 @@ export class OpenState {
       if (value !== this.expanded) this.flipped.add(member);
       else this.flipped.delete(member);
     }
+  }
+
+  /** `to` take over `from`'s flip: Pi showing one member as others (a message split into parts). */
+  carry(from: Component, to: readonly Component[]): void {
+    if (this.flipped.has(from)) for (const member of to) this.flipped.add(member);
   }
 
   onToolsExpanded(value: boolean): void {

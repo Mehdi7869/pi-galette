@@ -245,8 +245,10 @@ export class Projection {
   partsOf(message: Component, width: number): Part[] | undefined {
     const blocks = this.blocks(message);
     if (!blocks?.some(block => block.thinking) || blocks.every(block => block.thinking)) return undefined;
-    const old = this.parts.get(message) ?? [];
-    const list = this.drawn(message, width).ranges.map((range, i) => old[i]?.thinking === range.thinking ? old[i]! : new Part(this, message, i, range.thinking));
+    const old = this.parts.get(message);
+    const list = this.drawn(message, width).ranges.map((range, i) => old?.[i]?.thinking === range.thinking ? old[i]! : new Part(this, message, i, range.thinking));
+    // A thinking-only message that gains text splits: its thinking keeps the run's open state.
+    if (!old) this.state.carry(message, list.filter(part => part.thinking));
     this.parts.set(message, list);
     for (const part of list) part.chatWidth = width;
     return list;

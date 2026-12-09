@@ -305,6 +305,25 @@ for (const build of builds) describe(build.name, () => {
     assert.match(lines.find(line => line.includes('read d.ts'))!, /^ ▸ ✓ read d\.ts/);
   });
 
+  test('an opened thinking run stays open when its message\'s text starts streaming; a folded one stays folded', t => {
+    for (const expanded of [false, true]) {
+      const { dispose } = install(t, { toolsExpanded: () => expanded });
+      const message = new Pi.AssistantMessageComponent(undefined, true);
+      const thought = { type: 'thinking', thinking: 'Considering the upload path.' };
+      const stream = (content: object[]) => message.updateContent({ role: 'assistant', content, stopReason: 'stop' } as never, true);
+      stream([thought]);
+      const transcript = chat(user('go'), message);
+      const open = () => rows(transcript.render(W)).some(line => line.startsWith('▾'));
+      assert.equal(open(), expanded);
+      transcript.handleMouse(click(indexOf(transcript.render(W), expanded ? '▾' : '▸')));
+      assert.equal(open(), !expanded, 'the click flips the run');
+      stream([thought, { type: 'text', text: 'Here is the answer.' }]);
+      assert.equal(open(), !expanded, 'the run keeps its state once the text arrives');
+      assert.ok(indexOf(transcript.render(W), 'Here is the answer.') >= 0, 'the text shows');
+      dispose?.();
+    }
+  });
+
   const frames = (lines: readonly string[]) => rows(lines).filter(line => line.startsWith('▾')).length;
   /** The parts of InteractiveMode that Pi's own setToolsExpanded touches, driven through Pi's method. */
   const interactive = (transcript: Container) => {
