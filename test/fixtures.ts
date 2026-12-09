@@ -4,8 +4,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as DistPi from '@earendil-works/pi-coding-agent';
 import * as DistTui from '@earendil-works/pi-tui';
 import type { Component, Container, TuiMouseEvent } from '@earendil-works/pi-tui';
-import { wrapRenderers } from '../src/headers.ts';
-import { installProjection, type Host } from '../src/projection.ts';
+import { installProjection, type Host } from '../src/install.ts';
+import { wrapRenderers } from '../src/project.ts';
 
 type PiModule = typeof DistPi;
 type TuiModule = typeof DistTui;

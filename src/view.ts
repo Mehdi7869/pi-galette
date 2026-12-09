@@ -1,0 +1,132 @@
+import type { Theme } from '@earendil-works/pi-coding-agent';
+import type { Component, Container, TuiMouseEvent, TuiMouseEventResult } from '@earendil-works/pi-tui';
+import type { Host } from './pi-private.ts';
+
+/** What a folded row shows for one step. */
+export type Step = { status: 'done' | 'failed' | 'running' | 'thinking'; title: string; meta?: string };
+
+/**
+ * Which runs are open. A run is open when Pi's tools are expanded, unless the mouse flipped one of
+ * its members. Every setToolsExpanded call that changes Pi's state (Ctrl+O, ctx.ui.setToolsExpanded)
+ * sets `expanded` and clears the flips, so the key opens or folds every run. Lifetime: one install;
+ * a new session, /reload and dispose all start fresh.
+ */
+export class OpenState {
+  private expanded: boolean;
+  private flipped = new WeakSet<Component>();
+
+  constructor(expanded: boolean) {
+    this.expanded = expanded;
+  }
+
+  isOpen(members: readonly Component[]): boolean {
+    return members.some(member => this.flipped.has(member)) !== this.expanded;
+  }
+
+  setOpen(members: readonly Component[], value: boolean): void {
+    for (const member of members) {
+      if (value !== this.expanded) this.flipped.add(member);
+      else this.flipped.delete(member);
+    }
+  }
+
+  onToolsExpanded(value: boolean): void {
+    this.expanded = value;
+    this.flipped = new WeakSet();
+  }
+}
+
+/** Reads a member's step: undefined when it draws nothing. `open` says how the run is drawn. */
+export type Describe = (member: Component, innerWidth: number, open: boolean) => Step | undefined;
+
+/** Consecutive steps: folded, one row each, or open, a frame around Pi's own components. */
+export class RunView implements Component {
+  members: Component[] = [];
+  // Pi's own components, rendered inside the frame. Never added to the chat container.
+  private readonly inner: Container;
+  private innerHeight = 0;
+  private readonly host: Host;
+  private readonly state: OpenState;
+  private readonly describe: Describe;
+
+  constructor(host: Host, state: OpenState, describe: Describe) {
+    this.host = host;
+    this.state = state;
+    this.describe = describe;
+    this.inner = new host.tui.Container();
+  }
+
+  render(width: number): readonly string[] {
+    const theme = this.host.theme();
+    const innerWidth = Math.max(1, width - 2);
+    const open = this.state.isOpen(this.members);
+    const steps = this.members.flatMap(member => this.describe(member, innerWidth, open) ?? []);
+    if (!open) return ['', ...steps.map((step, index) => row(this.host, theme, step, index === 0, width))];
+    this.state.setOpen(this.members, true);
+    this.inner.children = this.members;
+    const lines = this.inner.render(innerWidth);
+    this.innerHeight = lines.length;
+    const color = steps.some(step => step.status === 'failed') ? 'error' : 'borderMuted';
+    const edge = (text: string) => theme.fg(color, text);
+    const pad = (line: string) => ' '.repeat(Math.max(0, innerWidth - this.host.tui.visibleWidth(line)));
+    return [
+      '',
+      edge('╭─') + theme.fg('dim', '▾') + edge(`${'─'.repeat(Math.max(0, width - 5))}─╮`),
+      ...lines.map(line => edge('│') + line + pad(line) + edge('│')),
+      edge(`╰${'─'.repeat(innerWidth)}╯`),
+    ];
+  }
+
+  /** Folded: a click opens. Open: the top edge folds, the inside reaches Pi's components. */
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (event.y < 1) return undefined;
+    const click = event.type === 'click' && event.button === 'left';
+    const open = this.state.isOpen(this.members);
+    if (!open || event.y === 1) {
+      if (!click) return undefined;
+      this.state.setOpen(this.members, !open);
+      return { handled: true };
+    }
+    const y = event.y - 2;
+    if (y >= this.innerHeight || event.x < 1 || event.x > event.width - 2) return undefined;
+    return this.inner.handleMouse({ ...event, x: event.x - 1, y, width: Math.max(1, event.width - 2), height: this.innerHeight });
+  }
+
+  invalidate(): void {
+    for (const member of this.members) member.invalidate();
+  }
+}
+
+/** One folded row: expander, status glyph, Pi's title, and the meta right-aligned at width-1. */
+export function row(host: Host, theme: Theme, step: Step, first: boolean, width: number): string {
+  const { visibleWidth, truncateToWidth } = host.tui;
+  const glyph = { done: theme.fg('success', '✓'), failed: theme.fg('error', '✗'), running: theme.fg('dim', '…'), thinking: theme.fg('dim', '∴') }[step.status];
+  const prefix = ` ${first ? theme.fg('dim', '▸') : ' '} ${glyph} `;
+  const meta = step.meta ? theme.fg(step.status === 'failed' ? 'error' : 'dim', step.meta) : '';
+  const metaWidth = step.meta ? visibleWidth(step.meta) : 0;
+  // The meta sits two spaces after the title. The title gives way first: it is cut, then
+  // dropped, before the meta is cut.
+  const room = width - 1 - 5;
+  const titleRoom = metaWidth ? room - metaWidth - 2 : room;
+  let line = prefix + ' '.repeat(Math.max(0, room - metaWidth)) + meta;
+  if (titleRoom >= 1) {
+    const title = visibleWidth(step.title) > titleRoom ? truncateToWidth(step.title, titleRoom, '…') : step.title;
+    line = metaWidth ? prefix + title + ' '.repeat(room - visibleWidth(title) - metaWidth) + meta : prefix + title;
+  }
+  return visibleWidth(line) > width ? truncateToWidth(line, width, '') : line;
+}
+
+/** The faint rule before a user message: a blank line, then a full-width line. */
+export function ruleView(host: Host): Component {
+  return { render: width => ['', host.theme().fg('borderMuted', '─'.repeat(width))], invalidate() {} };
+}
+
+/** Pi's duration format: `4.2s` below a minute, then `1m 30s` and `2h 3m 4s`. */
+export function formatDuration(ms: number): string {
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const total = Math.floor(seconds);
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes}m ${total % 60}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${total % 60}s`;
+}

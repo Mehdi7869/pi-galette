@@ -1,0 +1,352 @@
+import type { ToolRenderers } from '@earendil-works/pi-coding-agent';
+import type { Component, TuiMouseEvent, TuiMouseEventResult } from '@earendil-works/pi-tui';
+import { foldedThinkingChildren, type Host } from './pi-private.ts';
+import { formatDuration, type OpenState, RunView, ruleView, type Step } from './view.ts';
+
+// ── Call headers ─────────────────────────────────────────────────────────────────────────────
+// registerToolRenderer wraps each tool's renderCall so the component it returns draws through a
+// Header delegate: the bytes are the renderer's own, and the delegate keeps the context Pi rendered
+// it with (running, failed, duration). Pi calls renderCall again whenever a tool's state changes.
+
+export type CallContext = { isPartial: boolean; isError: boolean; durationMs?: number };
+
+/**
+ * How wide a header is rendered to get it on one line. Wider than any folded row; a header longer
+ * than this is cut at it, as it would be at the row anyway.
+ */
+export const HEADER_LINE_WIDTH = 512;
+
+export class Header implements Component {
+  inner: Component;
+  context: CallContext;
+  /** The tool draws its own box (`renderShell: 'self'`, e.g. edit). */
+  readonly selfRender: boolean;
+  /**
+   * Pi's header on one line, rendered once per change. Lifetime: until Pi gives this delegate a new
+   * call component (renderCall runs again), invalidates it, or the theme or the install changes.
+   */
+  private line?: { text: string; owner: object; theme: string };
+
+  constructor(inner: Component, context: CallContext, selfRender: boolean) {
+    this.inner = inner;
+    this.context = context;
+    this.selfRender = selfRender;
+  }
+
+  render(width: number): readonly string[] {
+    capturing?.push(this);
+    return this.inner.render(width);
+  }
+
+  /** The one-line header for `owner` (one install) under `theme` (a sample of its colors). */
+  oneLine(owner: object, theme: string, render: (inner: Component) => string): string {
+    const line = this.line;
+    if (line && line.owner === owner && line.theme === theme) return line.text;
+    this.line = { text: render(this.inner), owner, theme };
+    return this.line.text;
+  }
+
+  update(inner: Component, context: CallContext): void {
+    this.inner = inner;
+    this.context = context;
+    this.line = undefined;
+  }
+
+  invalidate(): void {
+    this.line = undefined;
+    this.inner.invalidate();
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    return this.inner.handleMouse?.(event);
+  }
+}
+
+/** The same renderers, with `renderCall`'s component drawn through a `Header`. */
+export function wrapRenderers<T extends ToolRenderers>(renderers: T | undefined): T | undefined {
+  const renderCall = renderers?.renderCall;
+  if (!renderers || !renderCall) return renderers;
+  const selfRender = renderers.renderShell === 'self';
+  const wrapped: NonNullable<ToolRenderers['renderCall']> = (args, theme, context) => {
+    const last = context.lastComponent instanceof Header ? context.lastComponent : undefined;
+    const inner = renderCall(args, theme, last ? { ...context, lastComponent: last.inner } : context);
+    const state = { isPartial: context.isPartial, isError: context.isError, durationMs: context.durationMs };
+    if (!last) return new Header(inner, state, selfRender);
+    last.update(inner, state);
+    return last;
+  };
+  return { ...renderers, renderCall: wrapped };
+}
+
+let capturing: Header[] | undefined;
+
+/** Render a component as Pi does, and return the first header it drew through a `Header`. */
+export function renderCapturing(component: Component, width: number): { lines: readonly string[]; header?: Header } {
+  const outer = capturing;
+  const seen: Header[] = [];
+  capturing = seen;
+  try {
+    return { lines: component.render(width), header: seen[0] };
+  } finally {
+    capturing = outer;
+  }
+}
+
+// ── Assistant messages ───────────────────────────────────────────────────────────────────────
+
+type Block = { thinking: boolean; children: Component[] };
+type Range = { thinking: boolean; start: number; end: number };
+
+/**
+ * One part of an assistant message with both folded thinking and other content: a thinking run,
+ * which is a step, or the content around it, which stays visible. Its lines are a slice of Pi's own
+ * render of the whole message. Parts live as long as their message component.
+ */
+export class Part implements Component {
+  /** The chat's width this frame: a folded part reads its title there, so Pi renders the message at one width. */
+  chatWidth = 80;
+  readonly message: Component;
+  readonly index: number;
+  readonly thinking: boolean;
+  private readonly projection: Projection;
+
+  constructor(projection: Projection, message: Component, index: number, thinking: boolean) {
+    this.projection = projection;
+    this.message = message;
+    this.index = index;
+    this.thinking = thinking;
+  }
+
+  private slice(width: number): { lines: string[]; start: number; height: number } {
+    const lines = this.message.render(width);
+    const range = this.projection.layout(this.message, width)[this.index] ?? { start: 0, end: 0 };
+    return { lines: lines.slice(range.start, range.end), start: range.start, height: lines.length };
+  }
+
+  render(width: number): readonly string[] {
+    return this.slice(width).lines;
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const { start, height } = this.slice(event.width);
+    return this.message.handleMouse?.({ ...event, y: event.y + start, height });
+  }
+
+  invalidate(): void {
+    this.message.invalidate();
+  }
+}
+
+// ── The projection ───────────────────────────────────────────────────────────────────────────
+
+/** A box line without its fill: the background Pi paints behind a header, and its padding. */
+const unfill = (line: string) => line.replace(/^\x1b\[[\d;]*m/, '').replace(/\x1b\[49m$/, '');
+
+/**
+ * Presents Pi's chat children through runs: consecutive steps (tools and folded thinking) become one
+ * RunView, a faint rule precedes every user message but the first, and everything else passes
+ * through as is. Lifetime: one install.
+ */
+export class Projection {
+  private readonly host: Host;
+  private readonly state: OpenState;
+  private readonly runs = new WeakMap<Component, RunView>();
+  private readonly rules = new WeakMap<Component, Component>();
+  private readonly parts = new WeakMap<Component, Part[]>();
+
+  constructor(host: Host, state: OpenState) {
+    this.host = host;
+    this.state = state;
+  }
+
+  /** First line Pi draws with visible text, without the plain padding spaces around it. */
+  firstLine(lines: readonly string[], clean = (line: string) => line): string {
+    const line = lines.find(candidate => this.host.tui.stripTerminalSequences(candidate).trim() !== '') ?? '';
+    return clean(line).replace(/^ +/, '').replace(/ +$/, '');
+  }
+
+  /** A message's content components grouped into blocks, each with the spacers Pi draws before it. */
+  blocks(message: Component): Block[] | undefined {
+    if (!(message instanceof this.host.pi.AssistantMessageComponent)) return undefined;
+    const children = foldedThinkingChildren(message);
+    if (!children) return undefined;
+    const blocks: Block[] = [];
+    let spacers: Component[] = [];
+    for (const child of children) {
+      if (child instanceof this.host.tui.Spacer) {
+        spacers.push(child);
+        continue;
+      }
+      blocks.push({ thinking: child instanceof this.host.tui.MouseRegion, children: [...spacers, child] });
+      spacers = [];
+    }
+    if (spacers.length) blocks.at(-1)?.children.push(...spacers);
+    return blocks;
+  }
+
+  /** The line ranges of a mixed message's parts: consecutive blocks of one kind form a part. */
+  layout(message: Component, width: number): Range[] {
+    const ranges: Range[] = [];
+    let at = 0;
+    for (const block of this.blocks(message) ?? []) {
+      const height = block.children.reduce((sum, child) => sum + child.render(width).length, 0);
+      const last = ranges.at(-1);
+      if (last?.thinking === block.thinking) last.end += height;
+      else ranges.push({ thinking: block.thinking, start: at, end: at + height });
+      at += height;
+    }
+    if (at !== message.render(width).length) throw new Error('assistant message layout differs from its render');
+    return ranges;
+  }
+
+  /** A mixed message's parts, kept per message so a run's open state survives Pi updating it. */
+  partsOf(message: Component, width: number): Part[] | undefined {
+    const blocks = this.blocks(message);
+    if (!blocks?.some(block => block.thinking) || blocks.every(block => block.thinking)) return undefined;
+    const old = this.parts.get(message) ?? [];
+    const list = this.layout(message, width).map((range, i) => old[i]?.thinking === range.thinking ? old[i]! : new Part(this, message, i, range.thinking));
+    this.parts.set(message, list);
+    for (const part of list) part.chatWidth = width;
+    return list;
+  }
+
+  /** A component that folds: a tool, a message with only folded thinking, or a thinking part. */
+  isStep(child: Component): boolean {
+    if (child instanceof this.host.pi.ToolExecutionComponent) return true;
+    if (child instanceof Part) return child.thinking;
+    const blocks = this.blocks(child);
+    return !!blocks?.length && blocks.every(block => block.thinking);
+  }
+
+  /** The step a run member shows when folded, read from what Pi draws for it. */
+  describe(member: Component, innerWidth: number, open: boolean): Step | undefined {
+    // A folded part reads its title at the chat's width, where Pi renders the rest of its message.
+    const width = !open && member instanceof Part ? member.chatWidth : innerWidth;
+    const { lines, header } = renderCapturing(member, width);
+    if (lines.length === 0) return undefined;
+    if (!(member instanceof this.host.pi.ToolExecutionComponent)) return { status: 'thinking', title: this.firstLine(lines) };
+    // Failure first: Pi's own row shows it, e.g. a nested Codemode call it draws as a red ✗, even while running.
+    const failed = lines.some(line => line.includes(this.host.theme().fg('error', '✗')));
+    return header ? this.headerStep(header, failed) : this.drawnStep(lines, failed);
+  }
+
+  private headerStep(header: Header, failed: boolean): Step {
+    const render = (inner: Component) => this.firstLine(inner.render(HEADER_LINE_WIDTH), header.selfRender ? unfill : undefined);
+    const title = header.oneLine(this, this.host.theme().fg('toolTitle', 'x'), render);
+    const { isPartial, isError, durationMs } = header.context;
+    if (isError || failed) return { status: 'failed', title, meta: 'failed' };
+    if (isPartial) return { status: 'running', title };
+    return { status: 'done', title, meta: durationMs === undefined ? undefined : formatDuration(durationMs) };
+  }
+
+  /** A tool whose renderCall never reached the wrapper: its header line and state as Pi drew them. */
+  private drawnStep(lines: readonly string[], failed: boolean): Step {
+    const line = lines.find(candidate => this.host.tui.stripTerminalSequences(candidate).trim() !== '') ?? '';
+    const title = this.firstLine([line], unfill);
+    const status = failed ? 'failed' : this.background(line) ?? 'done';
+    return status === 'failed' ? { status, title, meta: 'failed' } : { status, title };
+  }
+
+  /** The state of the background Pi paints behind a tool's row, if the theme tells the states apart. */
+  private background(line: string): 'running' | 'failed' | undefined {
+    const theme = this.host.theme();
+    const open = (name: 'toolPendingBg' | 'toolSuccessBg' | 'toolErrorBg') => theme.bg(name, '').replace(/\x1b\[49m$/, '');
+    const [pending, success, error] = [open('toolPendingBg'), open('toolSuccessBg'), open('toolErrorBg')];
+    if (error && error !== pending && error !== success && line.startsWith(error)) return 'failed';
+    if (pending && pending !== success && line.startsWith(pending)) return 'running';
+    return undefined;
+  }
+
+  run(members: Component[]): RunView {
+    let run = this.runs.get(members[0]!);
+    if (!run) {
+      run = new RunView(this.host, this.state, (member, width, open) => this.describe(member, width, open));
+      this.runs.set(members[0]!, run);
+    }
+    run.members = members;
+    return run;
+  }
+
+  rule(user: Component): Component {
+    let rule = this.rules.get(user);
+    if (!rule) this.rules.set(user, (rule = ruleView(this.host)));
+    return rule;
+  }
+
+  /** The components the chat renders this frame, in Pi's order. */
+  project(source: readonly Component[], width: number): Component[] {
+    const { AssistantMessageComponent } = this.host.pi;
+    const out = new Output(this);
+    for (const child of source.flatMap(item => this.partsOf(item, width) ?? [item])) {
+      const step = this.isStep(child);
+      // Components that draw nothing never end a run, e.g. a tool-call-only assistant message.
+      if (step || (child instanceof AssistantMessageComponent && child.render(width).length === 0)) {
+        const drawn = step && child.render(child instanceof Part ? width : Math.max(1, width - 2)).length > 0;
+        out.pend(child, drawn);
+      } else {
+        out.push(child);
+      }
+    }
+    return out.done();
+  }
+
+  /** Whether `child` gets a rule before it. */
+  ruled(child: Component, previous: Component | undefined): boolean {
+    const { UserMessageComponent, SkillInvocationMessageComponent } = this.host.pi;
+    if (!(child instanceof UserMessageComponent) && !(child instanceof SkillInvocationMessageComponent)) return false;
+    return !(child instanceof UserMessageComponent && previous instanceof SkillInvocationMessageComponent);
+  }
+
+  isUser(child: Component): boolean {
+    return child instanceof this.host.pi.UserMessageComponent || child instanceof this.host.pi.SkillInvocationMessageComponent;
+  }
+
+  isSpacer(child: Component | undefined): boolean {
+    return child instanceof this.host.tui.Spacer;
+  }
+}
+
+/** One frame's projected list, built in Pi's order. */
+class Output {
+  private readonly projected: Component[] = [];
+  private pending: Component[] = [];
+  private hasStep = false;
+  private seenUser = false;
+  private previous: Component | undefined;
+  private readonly projection: Projection;
+
+  constructor(projection: Projection) {
+    this.projection = projection;
+  }
+
+  pend(child: Component, drawn: boolean): void {
+    this.pending.push(child);
+    this.previous = child;
+    if (drawn) this.hasStep = true;
+  }
+
+  push(child: Component): void {
+    this.flush();
+    if (this.projection.isUser(child)) {
+      if (this.seenUser && this.projection.ruled(child, this.previous)) {
+        const at = this.projection.isSpacer(this.projected.at(-1)) ? this.projected.length - 1 : this.projected.length;
+        this.projected.splice(at, 0, this.projection.rule(child));
+      }
+      this.seenUser = true;
+    }
+    this.projected.push(child);
+    if (!this.projection.isSpacer(child)) this.previous = child;
+  }
+
+  done(): Component[] {
+    this.flush();
+    return this.projected;
+  }
+
+  private flush(): void {
+    if (this.hasStep) this.projected.push(this.projection.run(this.pending));
+    else this.projected.push(...this.pending);
+    this.pending = [];
+    this.hasStep = false;
+  }
+}

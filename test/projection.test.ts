@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Container } from '@earendil-works/pi-tui';
-import { HEADER_LINE_WIDTH, renderCapturing } from '../src/headers.ts';
-import { formatDuration, installProjection } from '../src/projection.ts';
+import { installProjection } from '../src/install.ts';
+import { HEADER_LINE_WIDTH, renderCapturing } from '../src/project.ts';
+import { formatDuration } from '../src/view.ts';
 import { builds, click, fixtures, theme } from './fixtures.ts';
 
 const W = 80;

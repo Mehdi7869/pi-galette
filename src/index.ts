@@ -1,7 +1,7 @@
 import * as Pi from '@earendil-works/pi-coding-agent';
 import * as Tui from '@earendil-works/pi-tui';
-import { wrapRenderers } from './headers.ts';
-import { installProjection } from './projection.ts';
+import { installProjection } from './install.ts';
+import { wrapRenderers } from './project.ts';
 
 export default function galette(pi: Pi.ExtensionAPI): void {
   let dispose: (() => void) | undefined;

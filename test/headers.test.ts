@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { wrapRenderers } from '../src/headers.ts';
+import { wrapRenderers } from '../src/project.ts';
 import { builds, click } from './fixtures.ts';
 
 // The pass-through renderer draws exactly what Pi draws, for every built-in tool.
