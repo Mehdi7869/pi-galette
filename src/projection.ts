@@ -54,21 +54,18 @@ export function installProjection(host: Host): (() => void) | undefined {
     host.notify('Pi exports differ from 1.8.0; Pi renders natively');
     return undefined;
   }
-  const proto = Container.prototype as Container & { [ownerKey]?: unknown };
-  // pi-private: patch:chat.render
-  const descriptor = Object.getOwnPropertyDescriptor(proto, 'render');
   // pi-private: patch:InteractiveMode.setToolsExpanded
-  const modeProto = InteractiveMode.prototype as unknown as ModeProto;
+  const modeProto = InteractiveMode.prototype as unknown as ModeProto & { [ownerKey]?: unknown };
   // pi-private: patch:InteractiveMode.setToolsExpanded
   const modeDescriptor = Object.getOwnPropertyDescriptor(modeProto, 'setToolsExpanded');
   const mismatch = shapeMismatch(host);
-  if (proto[ownerKey] || !descriptor?.writable || mismatch) {
-    host.notify(proto[ownerKey] ? 'another copy is already active' : `Pi's ${mismatch ?? 'Container.render'} differs; Pi renders natively`);
+  if (modeProto[ownerKey] || mismatch) {
+    host.notify(modeProto[ownerKey] ? 'another copy is already active' : `Pi's ${mismatch} differs; Pi renders natively`);
     return undefined;
   }
 
-  const originalRender = proto.render;
-  const originalMouse = proto.handleMouse;
+  const originalRender = Container.prototype.render;
+  const originalMouse = Container.prototype.handleMouse;
   const originalSetToolsExpanded = modeProto.setToolsExpanded;
   let active = true;
   // A run is open when Pi's tools are expanded, unless the mouse flipped one of its members.
@@ -85,7 +82,7 @@ export function installProjection(host: Host): (() => void) | undefined {
   function setToolsExpanded(this: ModeProto, value: boolean): void {
     if (!active) return originalSetToolsExpanded.call(this, value);
     // pi-private: read:InteractiveMode.chatContainer
-    chat = this.chatContainer;
+    adopt(this.chatContainer);
     const before = host.toolsExpanded();
     originalSetToolsExpanded.call(this, value);
     const after = host.toolsExpanded();
@@ -387,6 +384,22 @@ export function installProjection(host: Host): (() => void) | undefined {
     return projected;
   }
 
+  /** Project `container`'s render: an own property on that one object, removed on dispose. */
+  function adopt(container: Container): void {
+    if (container === chat) return;
+    release();
+    if (!(container instanceof Container) || Object.hasOwn(container, 'render')) return;
+    chat = container;
+    // pi-private: patch:chat.render
+    Object.defineProperty(container, 'render', { value: render, configurable: true, writable: true });
+  }
+
+  function release(): void {
+    // pi-private: patch:chat.render
+    if (chat && Object.getOwnPropertyDescriptor(chat, 'render')?.value === render) delete (chat as Partial<Container>).render;
+    chat = undefined;
+  }
+
   function render(this: Container, width: number): ReturnType<Container['render']> {
     if (!active || this !== chat) return originalRender.call(this, width);
     const source = this.children;
@@ -405,16 +418,14 @@ export function installProjection(host: Host): (() => void) | undefined {
 
   function dispose(): void {
     active = false;
-    // pi-private: patch:chat.render
-    if (proto.render === render) Object.defineProperty(proto, 'render', descriptor!);
+    release();
     // pi-private: patch:InteractiveMode.setToolsExpanded
     if (modeProto.setToolsExpanded === setToolsExpanded) Object.defineProperty(modeProto, 'setToolsExpanded', modeDescriptor!);
-    if (proto[ownerKey] === dispose) delete proto[ownerKey];
+    if (modeProto[ownerKey] === dispose) delete modeProto[ownerKey];
   }
 
-  // pi-private: patch:chat.render
-  Object.defineProperty(proto, ownerKey, { value: dispose, configurable: true });
-  proto.render = render;
+  // pi-private: patch:InteractiveMode.setToolsExpanded
+  Object.defineProperty(modeProto, ownerKey, { value: dispose, configurable: true });
   modeProto.setToolsExpanded = setToolsExpanded;
   return dispose;
 }

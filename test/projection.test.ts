@@ -367,11 +367,15 @@ for (const build of builds) describe(build.name, () => {
     const native = [...transcript.render(W)];
     const mode = Pi.InteractiveMode.prototype;
     const modeDescriptor = Object.getOwnPropertyDescriptor(mode, 'setToolsExpanded');
+    const render = Tui.Container.prototype.render;
     const dispose = installProjection(host())!;
     adopt(transcript);
+    assert.equal(Tui.Container.prototype.render, render, 'Container.prototype is never patched');
+    assert.ok(Object.hasOwn(transcript, 'render'), 'only the chat instance is');
     assert.notDeepEqual([...transcript.render(W)], native);
     assert.notEqual(Object.getOwnPropertyDescriptor(mode, 'setToolsExpanded')!.value, modeDescriptor!.value);
     dispose();
+    assert.ok(!Object.hasOwn(transcript, 'render'), 'the chat instance is restored');
     assert.deepEqual([...transcript.render(W)], native);
     assert.deepEqual(Object.getOwnPropertyDescriptor(mode, 'setToolsExpanded'), modeDescriptor, 'setToolsExpanded restored exactly');
   });
@@ -439,7 +443,8 @@ for (const build of builds) describe(build.name, () => {
     adopt(transcript);
     broken = true;
     assert.deepEqual([...transcript.render(W)], native);
-    assert.equal(Tui.Container.prototype.render, original, 'uninstalled');
+    assert.equal(Tui.Container.prototype.render, original);
+    assert.ok(!Object.hasOwn(transcript, 'render'), 'uninstalled');
     assert.equal(h.notices.length, 1);
     assert.match(h.notices[0]!, /projection failed/);
   });
