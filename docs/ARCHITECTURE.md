@@ -90,7 +90,9 @@ background Pi paints, and no duration.
 
 A thin frame with a `▾` edge around the native components, verbatim. Status
 backgrounds, `Took` lines, previews and Pi's own click-to-expand all stay. A
-failure tints the frame red.
+failure tints the frame red. A line that Pi starts with zone markers (OSC 133)
+keeps them at its start, before the `│` edge, so Pi's prompt jump
+(Ctrl+Shift+↑/↓ in fullscreen) finds every answer in an open run too.
 
 ## Where it hooks in
 

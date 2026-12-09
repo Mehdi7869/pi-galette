@@ -68,24 +68,43 @@ for (const build of builds) describe(build.name, () => {
     assert.ok(open.findIndex(line => plain(line).includes('Uploads retry already.')) > open.findIndex(line => plain(line).startsWith('╰')), 'the text stays after the run');
   });
 
-  test('folded runs keep Pi\'s OSC 133 zone markers, in Pi\'s order', t => {
-    install(t);
-    const marks = (lines: readonly string[]) => lines.join('\n').match(/\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\)/g) ?? [];
+  test('folded and open runs keep Pi\'s OSC 133 zone markers, in Pi\'s order, at the line starts Pi puts them', t => {
+    // The parts of InteractiveMode that Pi's own setToolsExpanded touches, driven through Pi's method.
+    const mode = { toolOutputExpanded: false, chatContainer: new Tui.Container(), loadedResourcesContainer: new Tui.Container(), pendingMessagesContainer: new Tui.Container(), showStatus() {} };
+    install(t, { toolsExpanded: () => mode.toolOutputExpanded });
+    const MARK = /\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+    const marks = (lines: readonly string[]) => lines.join('\n').match(MARK) ?? [];
+    // Pi's prompt jump (Ctrl+Shift+Up/Down in fullscreen) finds the lines that start with a marker.
+    const starting = (lines: readonly string[]) => lines.flatMap(line => line.match(/^(?:\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\))+/)?.[0].match(MARK) ?? []);
     const message = (content: unknown[]) => new Pi.AssistantMessageComponent({ role: 'assistant', content, stopReason: 'stop' } as never, true);
     const transcripts = [
       () => [user('q'), message([{ type: 'thinking', thinking: 'hmm' }, { type: 'text', text: 'Answer.' }])],
       () => [user('q'), message([{ type: 'text', text: 'Answer.' }, { type: 'thinking', thinking: 'hmm' }])],
       () => [user('q'), message([{ type: 'thinking', thinking: 'hmm' }])],
+      () => [user('q'), read('a.ts'), message([{ type: 'thinking', thinking: 'hmm' }, { type: 'text', text: 'Answer.' }])],
       () => [user('q'), read('a.ts'), message([{ type: 'thinking', thinking: 'a' }, { type: 'text', text: 'B.' }, { type: 'thinking', thinking: 'c' }]), user('r'), says('Done.')],
     ];
+    const setToolsExpanded = (transcript: Container, value: boolean) => {
+      mode.chatContainer = transcript;
+      (Pi.InteractiveMode.prototype as unknown as { setToolsExpanded(expanded: boolean): void }).setToolsExpanded.call(mode, value);
+    };
     for (const make of transcripts) {
       const native = new Tui.Container();
       native.children = make();
-      const expected = marks(native.render(W));
-      assert.ok(expected.length > 0);
-      const lines = chat(...make()).render(W);
-      assert.ok(rows(lines).some(line => line.includes('▸')), 'something folded');
-      assert.deepEqual(marks(lines), expected);
+      const nativeLines = native.render(W);
+      assert.ok(marks(nativeLines).length > 0);
+      const transcript = chat(...make());
+      setToolsExpanded(transcript, false);
+      const folded = transcript.render(W);
+      assert.ok(rows(folded).some(line => line.includes('▸')), 'something folded');
+      setToolsExpanded(transcript, true);
+      const open = transcript.render(W);
+      assert.ok(rows(open).some(line => line.includes('╭─▾')), 'something open');
+      for (const [name, lines] of [['folded', folded], ['open', open]] as const) {
+        assert.deepEqual(marks(lines), marks(nativeLines), `${name}: every marker, in Pi's order`);
+        assert.deepEqual(starting(lines).filter(mark => mark.includes(';A')), starting(nativeLines).filter(mark => mark.includes(';A')), `${name}: every prompt start begins a line`);
+      }
+      assert.deepEqual(starting(open), starting(nativeLines), 'open: the markers that start a native line start a line');
     }
   });
 

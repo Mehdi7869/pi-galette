@@ -11,6 +11,9 @@ export type Step = {
   marks?: string;
 };
 
+/** The OSC 133 zone markers (zero-width) a line of Pi's starts with. */
+const LEADING_MARKS = /^(?:\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\))+/;
+
 /**
  * Which runs are open. A run is open when Pi's tools are expanded, unless the mouse flipped one of
  * its members. Every setToolsExpanded call that changes Pi's state (Ctrl+O, ctx.ui.setToolsExpanded)
@@ -75,10 +78,15 @@ export class RunView implements Component {
     const color = steps.some(step => step.status === 'failed') ? 'error' : 'borderMuted';
     const edge = (text: string) => theme.fg(color, text);
     const pad = (line: string) => ' '.repeat(Math.max(0, innerWidth - this.host.tui.visibleWidth(line)));
+    // Pi's zone markers stay at the start of the line, where Pi's prompt jump looks for them.
+    const framed = (line: string) => {
+      const marks = LEADING_MARKS.exec(line)?.[0] ?? '';
+      return marks + edge('│') + line.slice(marks.length) + pad(line) + edge('│');
+    };
     return [
       '',
       edge('╭─') + theme.fg('dim', '▾') + edge(`${'─'.repeat(Math.max(0, width - 5))}─╮`),
-      ...lines.map(line => edge('│') + line + pad(line) + edge('│')),
+      ...lines.map(framed),
       edge(`╰${'─'.repeat(innerWidth)}╯`),
     ];
   }
