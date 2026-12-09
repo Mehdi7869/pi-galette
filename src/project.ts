@@ -160,24 +160,8 @@ const ZONE_MARK = /\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
 /** A box line without its fill: the background Pi paints behind a header, and its padding. */
 const unfill = (line: string) => line.replace(/^\x1b\[[\d;]*m/, '').replace(/\x1b\[49m$/, '');
 
-/** A background SGR (Pi's box fill), and the reset that closes it. */
+/** A background SGR, such as Pi's box fill. */
 const FILL = /\x1b\[(?:4[0-7]|48;[\d;]*|10[0-7])m/;
-const FILLS = new RegExp(FILL.source, 'g');
-const FILL_RESET = '\x1b[49m';
-
-/**
- * `drawn` (a line an outer extension decorated) without the fill Pi's box paints in `own` (the
- * box's line as galette drew it): the box's span loses its fill and reset, the decoration keeps its
- * bytes. Any background still open at the end is closed, so it never paints past the title.
- */
-const unfillAs = (own: string, drawn: string) => {
-  const fill = FILL.exec(own);
-  if (drawn === own) return unfill(own);
-  if (fill?.index !== 0) return drawn;
-  const line = drawn.includes(own) ? drawn.replace(own, unfill(own)) : drawn.replace(fill[0], '');
-  const opened = [...line.matchAll(FILLS)].at(-1)?.index ?? -1;
-  return opened > line.lastIndexOf(FILL_RESET) ? line + FILL_RESET : line;
-};
 
 /**
  * Presents Pi's chat children through runs: consecutive steps (tools and folded thinking) become one
@@ -328,13 +312,16 @@ export class Projection {
     if (!(member instanceof this.host.pi.ToolExecutionComponent)) return { status: 'thinking', title: this.firstLine(lines) };
     // Failure first: Pi's own row shows it, e.g. a nested Codemode call it draws as a red ✗, even while running.
     const failed = lines.some(line => line.includes(failure));
-    return header ? this.headerStep(header, failed) : this.drawnStep(lines, failed);
+    return header ? this.headerStep(header, lines, failed) : this.drawnStep(lines, failed);
   }
 
-  private headerStep(header: Header, failed: boolean): Step {
+  private headerStep(header: Header, lines: readonly string[], failed: boolean): Step {
     const clean = header.selfRender ? unfill : undefined;
     const render = (inner: Component) => this.firstLine(inner.render(HEADER_LINE_WIDTH), clean);
-    const title = this.decorated(header, clean) ?? header.oneLine(this, this.host.theme().fg('toolTitle', 'x'), render);
+    // A title that is only decoration, or paints a background (a box's fill), shows Pi's lines.
+    const decorated = this.decorated(header, clean);
+    const title = decorated === undefined ? header.oneLine(this, this.host.theme().fg('toolTitle', 'x'), render) : decorated;
+    if (title === null || FILL.test(title)) return { status: 'unknown', title: '', lines };
     const { isPartial, isError, durationMs } = header.context;
     if (isError || failed) return { status: 'failed', title, meta: 'failed' };
     if (isPartial) return { status: 'running', title };
@@ -344,14 +331,16 @@ export class Projection {
   /**
    * The first line Pi drew for a header that something outside galette changed (an extension that
    * wraps the call component, loaded before galette): the title is what Pi draws, not galette's
-   * inner component. Undefined when Pi drew the header's own first line.
+   * inner component. Undefined when Pi drew the header's own first line; null when that line lacks
+   * the header's title (the decoration is on a box's padding line).
    */
-  private decorated(header: Header, clean?: (line: string) => string): string | undefined {
+  private decorated(header: Header, clean?: (line: string) => string): string | null | undefined {
     if (!header.drawn) return undefined;
     const own = this.firstLine(header.drawn.own, clean).replace(ZONE_MARK, '');
-    const box = header.selfRender ? this.firstLine(header.drawn.own) : undefined;
-    const drawn = this.firstLine(header.drawn.outer, box === undefined ? unfill : line => unfillAs(box, line));
-    return own && drawn.replace(ZONE_MARK, '') !== own ? drawn : undefined;
+    const drawn = this.firstLine(header.drawn.outer, unfill);
+    if (!own || drawn.replace(ZONE_MARK, '') === own) return undefined;
+    const plain = this.host.tui.stripTerminalSequences;
+    return plain(drawn).includes(plain(own)) ? drawn : null;
   }
 
   /**

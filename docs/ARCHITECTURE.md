@@ -76,7 +76,10 @@ One click target, one line per step:
   draws its own box (`edit`) keeps its text colors but not the box's
   background fill. When an extension loaded before pi-galette wraps the
   header through `next()` and changes its first line, the title is that line
-  as Pi draws it in the row's width, decoration included.
+  as Pi draws it in the row's width, decoration included. When that line
+  lacks the header's title (the decoration sits on a box's padding line), or
+  any title would paint a background (a box's fill, as on a decorated
+  `edit`), the step draws Pi's own lines behind the rail instead of a row.
 - **Meta:** the duration Pi reports, or `failed`, right-aligned. When the row
   is narrow, the title is cut, then dropped, before the meta is cut.
 - **Zone markers:** Pi's shell-integration marks (OSC 133) on the lines a row

@@ -160,38 +160,56 @@ for (const build of builds) describe(build.name, () => {
     assert.match(plain(lines[3]!), /^   ✗ edit src\/c\.ts +failed$/);
   });
 
+  // Pi's resolver chain: resolvers in load order, the first outermost. This decorator prefixes a
+  // header's line `at` (0), or its first line with visible text (undefined).
+  type Renderers = { renderCall?: (args: unknown, theme: unknown, context: { lastComponent?: unknown }) => Component; renderShell?: string };
+  const badge = (base: Renderers, at?: number): Renderers => ({ ...base, renderCall: (args, t, context) => {
+    const last = context.lastComponent as { inner?: Component } | undefined;
+    const inner = base.renderCall!(args, t, { ...context, lastComponent: last?.inner });
+    return { inner, render: (width: number) => {
+      const lines = [...inner.render(width)];
+      const line = at ?? lines.findIndex(line => plain(line).trim() !== '');
+      if (line >= 0) lines[line] = theme.fg('warning', '[sandbox] ') + lines[line];
+      return lines;
+    }, invalidate: () => inner.invalidate() } as Component;
+  } });
+  // `outside`: the decorator loads before galette (outermost); otherwise after (galette wraps it).
+  const decorated = (name: string, args: Record<string, unknown>, definition: unknown, outcome: 'running' | 'done' | 'failed', at?: number, outside = true) => {
+    const renderers = outside ? badge(wrapRenderers(definition as never) as unknown as Renderers, at) : wrapRenderers(badge(definition as Renderers, at) as never);
+    const component = new Pi.ToolExecutionComponent(name, `${name}-${Math.random()}`, args, {}, renderers as never, { requestRender() {} } as never, '/w');
+    component.markExecutionStarted();
+    component.setArgsComplete();
+    if (outcome !== 'running') component.updateResult({ content: [{ type: 'text', text: 'ok' }], isError: outcome === 'failed', durationMs: 100 } as never);
+    return component;
+  };
+
   test('a header another extension decorates through next() folds to what Pi draws, state from Pi', t => {
-    // Pi's resolver chain: resolvers in load order, the first outermost. This one loads before galette.
-    type Renderers = { renderCall?: (args: unknown, theme: unknown, context: { lastComponent?: unknown }) => Component; renderShell?: string };
-    const badge = (base: Renderers): Renderers => ({ ...base, renderCall: (args, t, context) => {
-      const last = context.lastComponent as { inner?: Component } | undefined;
-      const inner = base.renderCall!(args, t, { ...context, lastComponent: last?.inner });
-      return { inner, render: (width: number) => {
-        const lines = [...inner.render(width)];
-        const at = lines.findIndex(line => plain(line).trim() !== '');
-        if (at >= 0) lines[at] = theme.fg('warning', '[sandbox] ') + lines[at];
-        return lines;
-      }, invalidate: () => inner.invalidate() } as Component;
-    } });
-    const make = (name: string, args: Record<string, unknown>, definition: unknown, done: boolean) => {
-      const component = new Pi.ToolExecutionComponent(name, `${name}-${Math.random()}`, args, {}, badge(wrapRenderers(definition as never) as unknown as Renderers) as never, { requestRender() {} } as never, '/w');
-      component.markExecutionStarted();
-      component.setArgsComplete();
-      if (done) component.updateResult({ content: [{ type: 'text', text: 'ok' }], isError: false, durationMs: 100 } as never);
-      return component;
-    };
-    const steps = [make('bash', { command: 'ls' }, Pi.createBashToolDefinition('/w'), true), make('edit', { path: 'a.ts', edits: [{ oldText: 'a', newText: 'b' }] }, Pi.createEditToolDefinition('/w'), false)];
-    const headers = steps.map(step => nativeHeader(step, W));
-    assert.equal(plain(headers[0]!), '[sandbox] $ ls', 'Pi draws the decoration');
+    const step = decorated('bash', { command: 'ls' }, Pi.createBashToolDefinition('/w'), 'done', 0);
+    const header = nativeHeader(step, W);
+    assert.equal(plain(header), '[sandbox] $ ls', 'Pi draws the decoration');
     install(t);
-    const lines = chat(...steps).render(W);
-    assert.ok(lines[1]!.startsWith(` ${theme.fg('dim', '▸')} ${theme.fg('success', '✓')} ${headers[0]}`), JSON.stringify(lines[1]));
+    const lines = chat(step).render(W);
+    assert.ok(lines[1]!.startsWith(` ${theme.fg('dim', '▸')} ${theme.fg('success', '✓')} ${header}`), JSON.stringify(lines[1]));
     assert.ok(lines[1]!.endsWith(theme.fg('dim', '0.1s')));
-    // edit draws its own box: the fold drops the box's fill and keeps the decoration's colors.
-    assert.ok(lines[2]!.startsWith(`   ${theme.fg('dim', '…')} ${theme.fg('warning', '[sandbox] ')} ${theme.fg('toolTitle', 'edit')}`), JSON.stringify(lines[2]));
-    assert.match(plain(lines[2]!), /^   … \[sandbox\] +edit a\.ts$/);
-    for (const row of lines.slice(1, 3)) assert.doesNotMatch(row, /\x1b\[(48;|49m)/, 'no box fill, none left open');
-    for (const step of steps) step.updateResult({ content: [], isError: false } as never); // stops Pi's timers
+    assert.doesNotMatch(lines[1]!, /\x1b\[(48;|49m)/, 'no box fill, none left open');
+  });
+
+  test('a decorated box header (edit) folds to a titled row without fill, or shows Pi\'s lines', t => {
+    install(t);
+    const rail = theme.fg('borderMuted', '│') + ' ';
+    for (const outside of [true, false]) for (const at of [0, undefined]) for (const width of [60, 200]) for (const outcome of ['running', 'done', 'failed'] as const) {
+      const step = decorated('edit', { path: 'a.ts', edits: [{ oldText: 'a', newText: 'b' }] }, Pi.createEditToolDefinition('/w'), outcome, at, outside);
+      const native = [...step.render(width - 2)];
+      const lines = chat(step).render(width).slice(1);
+      const name = `${outside ? 'before' : 'after'} galette, line ${at ?? 'title'}, ${width} cols, ${outcome}`;
+      if (lines.length === 1) {
+        assert.match(plain(lines[0]!), /edit a\.ts/, `${name}: the row names the step`);
+        assert.doesNotMatch(lines[0]!, /\x1b\[(4[0-7]|48;[\d;]*|10[0-7])m/, `${name}: no background`);
+      } else {
+        assert.deepEqual(lines, native.map(line => rail + line), `${name}: Pi's lines behind the rail`);
+      }
+      if (outcome === 'running') step.updateResult({ content: [], isError: false } as never); // stops Pi's timers
+    }
   });
 
   test('a header renders on one line once per change, never every frame', t => {
