@@ -239,3 +239,58 @@ run's `handleMouse` throws, the error reaches Pi.
 
 - Cancellation, retries, approvals, Codemode's nested calls, images and
   branches, checked by hand.
+
+## Lessons
+
+What building pi-galette taught us, for anyone changing it or writing a
+similar Pi extension.
+
+### Design
+
+- **Wrap Pi's output, never change it.** Every attempt to clean up Pi's bytes
+  (stripping fills, re-parsing box lines) caused bugs. When a step can't fold
+  to a clean line, show Pi's own lines instead.
+- **Mirror what Pi shows.** Status, colors and labels come from Pi. When
+  pi-galette can't read a state for sure, it doesn't guess.
+- **Follow the user's Pi settings.** `hideThinkingBlock` decides whether
+  thinking folds; overriding settings surprises people.
+- **Keep the private surface in one file, and only let it shrink.**
+  `src/pi-private.ts` and `check:private` did more for resilience than
+  anything else: private reads went from 14 to 5.
+
+### Pi internals (1.6 to 1.8)
+
+- The chat transcript is one container of components in event order. Tool
+  results update their existing row in place.
+- On resume and fork, Pi builds the history before `session_start`.
+  Renderer wrappers must be in place from load.
+- `registerToolRenderer` resolvers chain in load order, the first loaded
+  outermost. Read what Pi draws, not your inner component.
+- Self-render tools such as `edit` return a new lines array on every render,
+  which defeats naive caches. Key caches on content changes.
+- Pi's system theme, on a terminal that doesn't report its background, draws
+  tool panels without fills. Never infer status from colors.
+- Keep Pi's OSC 133 markers at line starts, or Pi's prompt jumping breaks.
+
+### Testing
+
+- **Byte-identical tests** against real Pi components, on both the `dist` and
+  bundled builds; the `pi` CLI runs the bundle.
+- **A version matrix** that picks the floor and the newest releases from npm
+  by itself, so nobody edits a list.
+- **Real `pi` under tmux**, with a fake streaming provider and crafted session
+  files: no credentials, and every run is the same.
+- **Using it as a person would**, in a real terminal: driving input through
+  tmux, including mouse escape sequences, and comparing screenshots with
+  native Pi.
+
+### Pitfalls
+
+- Test harnesses can depend on the environment: Node's test reporter format
+  differed between machines. Pin it.
+- Timing-based checks are flaky. Prefer structural ones, such as cache hit
+  counts.
+- Terminal repaint artifacts can look like bugs. Replay the raw bytes before
+  believing what's on screen.
+- The third patch to one unit is the signal to redesign it, preferably by
+  deleting code.
