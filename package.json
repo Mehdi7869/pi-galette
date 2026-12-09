@@ -1,6 +1,6 @@
 {
   "name": "pi-galette",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "Folds Pi's thinking and tool steps into quiet, expandable rows without changing what Pi renders.",
   "type": "module",

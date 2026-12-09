@@ -9,20 +9,21 @@ Everything else is one click away, exactly as Pi drew it.
 ## Install
 
 ```sh
-pi install git:github.com/campfireshuffle/pi-galette
+pi install git:github.com/campfireshuffle/pi-galette@v0.1.0
 ```
 
-Or from a local clone:
+Pinning a tag keeps you on that release until you choose a newer one. Drop
+`@v0.1.0` to follow `main`. Or install from a local clone:
 
 ```sh
-git clone https://github.com/campfireshuffle/pi-galette
+git clone --branch v0.1.0 https://github.com/campfireshuffle/pi-galette
 pi install ./pi-galette
 ```
 
 To try it for one session without changing your settings:
 
 ```sh
-pi -e git:github.com/campfireshuffle/pi-galette
+pi -e git:github.com/campfireshuffle/pi-galette@v0.1.0
 ```
 
 pi-galette folds thinking through Pi's own setting. Turn it on in
@@ -62,7 +63,7 @@ guesses.
 ## Uninstall
 
 ```sh
-pi remove git:github.com/campfireshuffle/pi-galette
+pi remove git:github.com/campfireshuffle/pi-galette@v0.1.0
 ```
 
 ## Compatibility
