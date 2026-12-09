@@ -267,6 +267,16 @@ for (const build of builds) describe(build.name, () => {
     assert.ok(rules[1]! > indexOf(lines, 'b') && rules[1]! < indexOf(lines, 'three'));
   });
 
+  test('no rule comes between a skill invocation and its user message', t => {
+    install(t);
+    const skill = new Pi.SkillInvocationMessageComponent({ name: 'review', location: '/skills/review', content: 'Review it.' } as never);
+    const lines = chat(user('one'), says('a'), new Tui.Spacer(1), skill, user('run the review'), says('b')).render(W);
+    const rule = theme.fg('borderMuted', '─'.repeat(W));
+    const rules = lines.flatMap((line, i) => line === rule ? [i] : []);
+    assert.equal(rules.length, 1, 'one rule, before the skill');
+    assert.ok(rules[0]! > indexOf(lines, 'a') && rules[0]! < indexOf(lines, '[skill]'));
+  });
+
   test('the chat container keeps its own children', t => {
     install(t);
     const children = [user('go'), read('a.ts'), read('b.ts')];
