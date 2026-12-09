@@ -11,12 +11,13 @@
    draws a frame around them. It never restyles, strips or reformats their
    output, in either state. The one exception is a folded title: it is cut to
    the row, and a self-render tool's box fill is left out.
-4. **Keep the surface area small.** Two guarded patches. Rendering falls back to
+4. **Keep the surface area small.** Public API first. Two guarded patches and
+   three private reads, all in `src/pi-private.ts`. Rendering falls back to
    native Pi; mouse handling doesn't (see below).
 
 ## How Pi renders a transcript
 
-Pi 1.8.0 adds components to its chat container in event order:
+Pi adds components to its chat container in event order:
 
 ```text
 UserMessageComponent
@@ -37,8 +38,11 @@ AssistantMessageComponent
 
 A run is one or more consecutive step components:
 
-- tool components, and
-- assistant components that show nothing but folded thinking.
+- tool components,
+- assistant components that show nothing but folded thinking, and
+- the folded thinking of a message that also has text. Such a message is split
+  into parts, each a slice of Pi's own render of it: its thinking is a step
+  that joins the run before it, and its text stays visible below, in Pi's order.
 
 Any visible assistant text, user message or other component ends the run.
 
@@ -62,14 +66,22 @@ One click target, one line per step:
 ```
 
 - **Expander:** first row only.
-- **Status:** from the tool result: done, failed or still running. A step
-  whose row Pi draws with a red `✗`, such as a Codemode script with a failed
-  nested call, is failed too.
+- **Status:** from the context Pi renders the call header with: done, failed
+  or still running. Failure comes first: a step whose row Pi draws with a red
+  `✗`, such as a Codemode script with a failed nested call, is failed even
+  while it still runs.
 - **Title:** the first line of Pi's native header (`renderCall`) that has
-  visible text, rendered on one line, with its colors. Pi's `truncateToWidth`
-  cuts it at the row with an ellipsis. A tool that draws its own box (`edit`)
-  keeps its text colors but not the box's background fill.
-- **Meta:** the duration Pi reports, or `failed`.
+  visible text, rendered on one line (at most 512 columns), with its colors.
+  Pi's `truncateToWidth` cuts it at the row with an ellipsis. A tool that
+  draws its own box (`edit`) keeps its text colors but not the box's
+  background fill.
+- **Meta:** the duration Pi reports, or `failed`, right-aligned. When the row
+  is narrow, the title is cut, then dropped, before the meta is cut.
+
+A tool whose renderers have no `renderCall` (or no renderers at all) never
+reaches the pass-through below. Its row is read from Pi's own render instead:
+the first header line without the box fill, failed or running from the
+background Pi paints, and no duration.
 
 ### Open
 
@@ -85,47 +97,60 @@ transcript-level projection: at render time, consecutive step components are
 presented through a run, and the chat container's own children are left as
 they are.
 
-The projection lives in `src/projection.ts`. It patches two prototype methods:
+```text
+Pi ── registerToolRenderer ──▶ Header delegate (title, status, duration)
+Pi ── setToolsExpanded ──────▶ open state; hands over the chat container
+chat.render (own property) ──▶ project: runs, rules, parts ──▶ Pi's Container.render
+```
 
-- `Container.prototype.render`, which builds runs and only acts on Pi's chat
-  container, and
-- `InteractiveMode.prototype.setToolsExpanded`, which calls Pi's own method and
-  then opens or folds every run, so Pi's expand-tools key (Ctrl+O) works in
-  fullscreen and regular mode. It also learns which container is Pi's chat:
-  at install pi-galette calls `setToolsExpanded` with Pi's current state, a
-  no-op for Pi.
+- **Call headers** (public): a pass-through `registerToolRenderer` wraps each
+  tool's `renderCall`. The component it returns draws through a `Header`
+  delegate that keeps the render context Pi passes (`isPartial`, `isError`,
+  `durationMs`). Pi calls `renderCall` again whenever a tool's state changes.
+  The one-line title is rendered once per change: it is cached until Pi calls
+  `renderCall` again, invalidates the header, or the theme or install changes.
+- **Expand state** (public): `ctx.ui.getToolsExpanded`.
+- **Patch 1, `InteractiveMode.prototype.setToolsExpanded`:** calls Pi's own
+  method, then opens or folds every run, so Pi's expand-tools key (Ctrl+O)
+  works in fullscreen and regular mode. It also reads which container is Pi's
+  chat (`chatContainer`): at install pi-galette calls `setToolsExpanded` with
+  Pi's current state, a no-op for Pi. There is no public event for either.
+- **Patch 2, the chat container's `render`:** an own property on that one
+  container instance. `Container.prototype` is never touched.
+- **Private reads:** `chatContainer`, and an assistant component's
+  `hideThinkingBlock` and `contentContainer` (its blocks, in Pi's order).
 
-Both are hashed by the guard on both builds and restored on dispose.
+Each private use is listed in `private-allowlist.json`. `npm run
+check:private` fails if a use isn't listed or tagged, if one appears outside
+`src/pi-private.ts`, or if the list gains an entry.
+
+| Module | Job |
+|---|---|
+| `src/index.ts` | wiring: the tool renderer, `session_start`, `session_shutdown`, the handshake |
+| `src/pi-private.ts` | every private Pi use and its shape check |
+| `src/project.ts` | the `Header` pass-through, message parts, steps and runs |
+| `src/view.ts` | folded rows, the open frame, open state and the mouse |
+| `src/install.ts` | the guard, both patches, dispose and the fallback |
 
 ### The guard
 
 When a TUI session starts, pi-galette checks Pi before it installs anything.
-If a check fails, it installs nothing and Pi renders natively.
+If a check fails, it installs nothing, shows one notice, and Pi renders
+natively until the next session start.
 
 It checks that:
 
 - the Pi classes and helpers it uses are exported,
-- `Container.prototype.render` and `InteractiveMode.prototype.setToolsExpanded`
-  are writable and no other copy is active, and
-- seven Pi methods hash to known values.
+- `InteractiveMode.prototype.setToolsExpanded` is a writable method and no
+  other copy is active, and
+- every private member it reads has the expected type, on a fresh
+  thinking-only assistant component: `hideThinkingBlock` is a boolean and
+  `contentContainer` is a `Container` holding Pi's thinking region.
 
-The seven methods are `Container.render`, `Container.handleMouse`,
-`ToolExecutionComponent.render`, `ToolExecutionComponent.updateDisplay`,
-`AssistantMessageComponent.render`,
-`AssistantMessageComponent.updateContent` and
-`InteractiveMode.setToolsExpanded`. `KNOWN_SIGNATURES` holds their
-hashes for both of Pi's builds: `dist` for SDK users and the bundle the `pi`
-command runs. The tests render real components from both builds.
-
-The guard doesn't pin everything the projection reads:
-
-- private fields Pi assigns in constructors and in `updateResult`, such as
-  `isPartial`, `result`, `toolDefinition`, `hideThinkingBlock` and
-  `chatContainer`,
-- the tool header renderers (`renderCall`), and
-- `Box` and `Text`, among others.
-
-It checks no object shapes. A change there passes the guard.
+It doesn't compare code or versions, so a Pi release that keeps these shapes
+keeps pi-galette working. `npm run check:matrix` runs the suite on Pi 1.6.0
+and the three newest releases on npm, and checks that pi-galette is active on
+each.
 
 ### After the guard
 
@@ -133,8 +158,9 @@ A `try`/`catch` around the projected render covers the rest. If projecting or
 rendering the transcript throws, pi-galette uninstalls itself, warns, and
 renders that frame with Pi's own render. Pi then renders natively until the
 next session starts (a new session, a resume or `/reload`), when pi-galette
-installs again. A change that doesn't throw,
-such as a renamed field, isn't caught and can show a wrong row.
+installs again. Splitting a message into parts checks that its blocks add up
+to Pi's own render and throws if they don't. A change that doesn't throw
+and keeps the checked shapes isn't caught and can show a wrong row.
 
 Mouse handling has no fallback. Pi sends clicks to the runs it last drew. If a
 run's `handleMouse` throws, the error reaches Pi.

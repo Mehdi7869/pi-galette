@@ -55,10 +55,12 @@ pi remove git:github.com/campfireshuffle/pi-galette
 
 ## Compatibility
 
-Built for Pi 1.8.0. When a session starts, pi-galette checks the Pi methods it
-builds on. If they've changed, it steps aside and Pi displays everything as
-usual. If drawing a run fails later, it steps aside the same way. The check
-doesn't cover every Pi detail it reads, so a smaller change can slip past.
+Works with Pi 1.6.0 and later; each change is tested on 1.6.0 and the three
+newest releases. When a session starts, pi-galette checks the few Pi
+internals it relies on. If they've changed, it steps aside and Pi displays
+everything as usual. If drawing a run fails later, it steps aside the same
+way. The check covers the shape of those internals, not every detail, so a
+smaller change can slip past.
 
 ## License
 

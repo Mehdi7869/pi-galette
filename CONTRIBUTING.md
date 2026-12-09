@@ -21,7 +21,17 @@ Test in a separate Pi profile so your own settings and extensions stay out of
 the way. Turn off any other extension that changes how tools render; two
 extensions drawing the transcript will fight.
 
-Before opening a pull request, check by hand:
+Before opening a pull request, run the checks:
+
+```sh
+npm run check           # types, tests on both Pi builds, and unit size (lizard via uvx)
+npm run check:matrix    # the tests on Pi 1.6.0 and the three newest releases
+npm run check:private   # private Pi uses match private-allowlist.json, which only shrinks
+```
+
+`node scripts/perf.ts` reports render cost against native Pi; it never fails.
+
+Then check by hand:
 
 - the order matches native Pi, step for step
 - agent text is never folded
