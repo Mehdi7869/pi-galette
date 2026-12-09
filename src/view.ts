@@ -45,8 +45,8 @@ export class OpenState {
   }
 }
 
-/** Reads a member's step: undefined when it draws nothing. `open` says how the run is drawn. */
-export type Describe = (member: Component, innerWidth: number, open: boolean) => Step | undefined;
+/** Reads a member's folded step: undefined when it draws nothing. */
+export type Describe = (member: Component, innerWidth: number) => Step | undefined;
 
 /** Consecutive steps: folded, one row each, or open, Pi's own components behind a rail on the left. */
 export class RunView implements Component {
@@ -68,22 +68,31 @@ export class RunView implements Component {
   render(width: number): readonly string[] {
     const theme = this.host.theme();
     const innerWidth = Math.max(1, width - 2);
-    const open = this.state.isOpen(this.members);
-    const steps = this.members.flatMap(member => this.describe(member, innerWidth, open) ?? []);
-    if (!open) return this.folded(steps, width, theme);
+    if (!this.state.isOpen(this.members)) return this.folded(this.members.flatMap(member => this.describe(member, innerWidth) ?? []), width, theme);
     this.state.setOpen(this.members, true);
     this.inner.children = this.members;
-    const lines = this.inner.render(innerWidth);
+    return this.railed(this.inner.render(innerWidth), theme);
+  }
+
+  // The last open render, reused while Pi returns the same lines (its containers do while nothing
+  // in them changed) and the rail's colors are the same. Lifetime: until Pi's lines or the theme change.
+  private open?: { source: readonly string[]; fold: string; rail: string; lines: string[] };
+
+  private railed(lines: readonly string[], theme: Theme): readonly string[] {
     this.innerHeight = lines.length;
     const fold = theme.fg('dim', '▾') + ' ';
     const rail = theme.fg('borderMuted', '│') + ' ';
-    return lines.map((line, i) => railLine(line, i === 0 ? fold : rail));
+    const last = this.open;
+    if (last && last.source === lines && last.fold === fold && last.rail === rail) return last.lines;
+    this.open = { source: lines, fold, rail, lines: lines.map((line, i) => railLine(line, i === 0 ? fold : rail)) };
+    return this.open.lines;
   }
 
   // The last folded rows, reused while the steps (cached by the projection) and width are the same.
   private rows?: { steps: Step[]; width: number; theme: string; lines: string[] };
 
   private folded(steps: Step[], width: number, theme: Theme): readonly string[] {
+    if (steps.length === 0) return [];
     const sample = theme.fg('dim', '▸');
     const last = this.rows;
     if (last && last.width === width && last.theme === sample && last.steps.length === steps.length && last.steps.every((step, i) => step === steps[i])) return last.lines;

@@ -129,6 +129,14 @@ chat.render (own property) ──▶ project: runs, rules, parts ──▶ Pi's 
   `durationMs`). Pi calls `renderCall` again whenever a tool's state changes.
   The one-line title is rendered once per change: it is cached until Pi calls
   `renderCall` again, invalidates the header, or the theme or install changes.
+- **Render cost:** a steady frame does about what Pi does: each step is
+  rendered once, and what pi-galette builds from Pi's lines is kept until they
+  change. A step's folded row is kept while Pi draws the same lines (compared
+  line by line) with the same header context. A message with folded thinking
+  and text is kept at the last two widths it was drawn at (an open run shows
+  its thinking 2 columns narrower than the text) until Pi rebuilds its blocks
+  on new content, invalidate or a theme change. An open run's railed lines
+  are kept while Pi returns the same lines.
 - **Expand state** (public): `ctx.ui.getToolsExpanded`.
 - **Patch 1, `InteractiveMode.prototype.setToolsExpanded`:** calls Pi's own
   method, then opens or folds every run, so Pi's expand-tools key (Ctrl+O)

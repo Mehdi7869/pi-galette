@@ -37,7 +37,8 @@ skipped. With no baseline besides HEAD's own commit it fails and names the refs
 it tried; fetch main (`git fetch origin main`), and in a shallow clone run
 `git fetch --unshallow` or `git fetch --depth=<n> origin main`.
 
-`node scripts/perf.ts` reports render cost against native Pi; it never fails.
+`node scripts/perf.ts [mixed|think|edit]` reports the steady-frame cost
+against native Pi, folded and open; it never fails.
 
 Then check by hand:
 

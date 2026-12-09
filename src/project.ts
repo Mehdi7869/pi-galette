@@ -96,6 +96,9 @@ export function renderCapturing(component: Component, width: number): { lines: r
 
 type Block = { thinking: boolean; children: Component[] };
 type Range = { thinking: boolean; start: number; end: number };
+/** Pi's render of a message at one width, cut into its parts' lines. */
+type Drawn = { width: number; lines: readonly string[]; ranges: Range[]; parts: string[][] };
+type MessageEntry = { children: readonly Component[]; length: number; blocks: Block[]; widths: Drawn[] };
 
 /**
  * One part of an assistant message with both folded thinking and other content: a thinking run,
@@ -117,19 +120,14 @@ export class Part implements Component {
     this.thinking = thinking;
   }
 
-  private slice(width: number): { lines: string[]; start: number; height: number } {
-    const lines = this.message.render(width);
-    const range = this.projection.layout(this.message, width)[this.index] ?? { start: 0, end: 0 };
-    return { lines: lines.slice(range.start, range.end), start: range.start, height: lines.length };
-  }
-
   render(width: number): readonly string[] {
-    return this.slice(width).lines;
+    return this.projection.drawn(this.message, width).parts[this.index] ?? [];
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    const { start, height } = this.slice(event.width);
-    return this.message.handleMouse?.({ ...event, y: event.y + start, height });
+    const { lines, ranges } = this.projection.drawn(this.message, event.width);
+    const start = ranges[this.index]?.start ?? 0;
+    return this.message.handleMouse?.({ ...event, y: event.y + start, height: lines.length });
   }
 
   invalidate(): void {
@@ -138,6 +136,8 @@ export class Part implements Component {
 }
 
 // ── The projection ───────────────────────────────────────────────────────────────────────────
+
+const sameLines = (a: readonly string[], b: readonly string[]) => a === b || (a.length === b.length && a.every((line, i) => line === b[i]));
 
 /** Pi's shell-integration zone markers (OSC 133), zero-width. */
 const ZONE_MARK = /\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -156,6 +156,14 @@ export class Projection {
   private readonly runs = new WeakMap<Component, RunView>();
   private readonly rules = new WeakMap<Component, Component>();
   private readonly parts = new WeakMap<Component, Part[]>();
+  /**
+   * A message's blocks, and its renders at the last two widths (`drawn`). Lifetime: until Pi
+   * rebuilds the message's blocks, which gives it a new children list (new content, Pi's
+   * invalidate, a theme change, thinking shown or hidden).
+   */
+  private readonly messages = new WeakMap<Component, MessageEntry>();
+  /** The theme's failure mark, as Pi draws it: read once a frame, in `project`. */
+  private failure = '';
   private readonly steps = new WeakMap<Component, { lines: readonly string[]; header?: Header; context?: CallContext; failure: string; step: Step }>();
 
   constructor(host: Host, state: OpenState) {
@@ -171,9 +179,22 @@ export class Projection {
 
   /** A message's content components grouped into blocks, each with the spacers Pi draws before it. */
   blocks(message: Component): Block[] | undefined {
+    return this.entry(message)?.blocks;
+  }
+
+  /** A message's cache entry, if Pi folds its thinking; a new one whenever Pi rebuilds its blocks. */
+  private entry(message: Component): MessageEntry | undefined {
     if (!(message instanceof this.host.pi.AssistantMessageComponent)) return undefined;
     const children = foldedThinkingChildren(message);
     if (!children) return undefined;
+    const cached = this.messages.get(message);
+    if (cached?.children === children && cached.length === children.length) return cached;
+    const entry = { children, length: children.length, blocks: this.group(children), widths: [] };
+    this.messages.set(message, entry);
+    return entry;
+  }
+
+  private group(children: readonly Component[]): Block[] {
     const blocks: Block[] = [];
     let spacers: Component[] = [];
     for (const child of children) {
@@ -189,7 +210,7 @@ export class Projection {
   }
 
   /** The line ranges of a mixed message's parts: consecutive blocks of one kind form a part. */
-  layout(message: Component, width: number): Range[] {
+  private layout(message: Component, width: number): Drawn {
     const ranges: Range[] = [];
     let at = 0;
     for (const block of this.blocks(message) ?? []) {
@@ -199,8 +220,25 @@ export class Projection {
       else ranges.push({ thinking: block.thinking, start: at, end: at + height });
       at += height;
     }
-    if (at !== message.render(width).length) throw new Error('assistant message layout differs from its render');
-    return ranges;
+    const lines = message.render(width);
+    if (at !== lines.length) throw new Error('assistant message layout differs from its render');
+    return { width, lines, ranges, parts: ranges.map(range => lines.slice(range.start, range.end)) };
+  }
+
+  /**
+   * A mixed message as Pi renders it at `width`, and its parts. An open run shows a thinking part
+   * at the run's inner width while the text beside it stays at the chat's: Pi's Markdown keeps one
+   * width, so both renders are kept, with the message's blocks, instead of laying the message out
+   * twice a frame.
+   */
+  drawn(message: Component, width: number): Drawn {
+    const entry = this.entry(message);
+    if (!entry) return this.layout(message, width);
+    const hit = entry.widths.find(drawn => drawn.width === width);
+    if (hit) return hit;
+    const drawn = this.layout(message, width);
+    entry.widths = [drawn, ...entry.widths.slice(0, 1)];
+    return drawn;
   }
 
   /** A mixed message's parts, kept per message so a run's open state survives Pi updating it. */
@@ -208,7 +246,7 @@ export class Projection {
     const blocks = this.blocks(message);
     if (!blocks?.some(block => block.thinking) || blocks.every(block => block.thinking)) return undefined;
     const old = this.parts.get(message) ?? [];
-    const list = this.layout(message, width).map((range, i) => old[i]?.thinking === range.thinking ? old[i]! : new Part(this, message, i, range.thinking));
+    const list = this.drawn(message, width).ranges.map((range, i) => old[i]?.thinking === range.thinking ? old[i]! : new Part(this, message, i, range.thinking));
     this.parts.set(message, list);
     for (const part of list) part.chatWidth = width;
     return list;
@@ -223,19 +261,20 @@ export class Projection {
   }
 
   /** The step a run member shows when folded, read from what Pi draws for it. */
-  describe(member: Component, innerWidth: number, open: boolean): Step | undefined {
+  describe(member: Component, innerWidth: number): Step | undefined {
     // A folded part reads its title at the chat's width, where Pi renders the rest of its message.
-    const width = !open && member instanceof Part ? member.chatWidth : innerWidth;
+    const width = member instanceof Part ? member.chatWidth : innerWidth;
     const { lines, header } = renderCapturing(member, width);
     if (lines.length === 0) return undefined;
-    // Pi's lines and the header context are new objects whenever anything changes, so an equal key
-    // means the same step. Lifetime: the member's, at most one entry each.
-    const failure = this.host.theme().fg('error', '✗');
-    const key = { lines, header, context: header?.context, failure };
+    // The same lines, header and header context (a new object whenever renderCall runs) mean the
+    // same step. Lines are compared one by one: a self-render tool (edit) copies Pi's lines into a
+    // new array every render. Lifetime: the member's, at most one entry each.
+    const failure = this.failure;
+    const context = header?.context;
     const cached = this.steps.get(member);
-    if (cached && cached.lines === lines && cached.header === header && cached.context === key.context && cached.failure === failure) return cached.step;
+    if (cached && cached.header === header && cached.context === context && cached.failure === failure && sameLines(cached.lines, lines)) return cached.step;
     const step = this.step(member, lines, header, failure);
-    this.steps.set(member, { ...key, step });
+    this.steps.set(member, { lines, header, context, failure, step });
     return step;
   }
 
@@ -286,7 +325,7 @@ export class Projection {
   run(members: Component[]): RunView {
     let run = this.runs.get(members[0]!);
     if (!run) {
-      run = new RunView(this.host, this.state, (member, width, open) => this.describe(member, width, open));
+      run = new RunView(this.host, this.state, (member, width) => this.describe(member, width));
       this.runs.set(members[0]!, run);
     }
     run.members = members;
@@ -303,12 +342,13 @@ export class Projection {
   project(source: readonly Component[], width: number): Component[] {
     const { AssistantMessageComponent } = this.host.pi;
     const out = new Output(this);
+    this.failure = this.host.theme().fg('error', '✗');
     for (const child of source.flatMap(item => this.partsOf(item, width) ?? [item])) {
       const step = this.isStep(child);
       // Components that draw nothing never end a run, e.g. a tool-call-only assistant message.
+      // A run of steps that draw nothing draws nothing either.
       if (step || (child instanceof AssistantMessageComponent && child.render(width).length === 0)) {
-        const drawn = step && child.render(child instanceof Part ? width : Math.max(1, width - 2)).length > 0;
-        out.pend(child, drawn);
+        out.pend(child, step);
       } else {
         out.push(child);
       }
@@ -345,10 +385,10 @@ class Output {
     this.projection = projection;
   }
 
-  pend(child: Component, drawn: boolean): void {
+  pend(child: Component, step: boolean): void {
     this.pending.push(child);
     this.previous = child;
-    if (drawn) this.hasStep = true;
+    if (step) this.hasStep = true;
   }
 
   push(child: Component): void {
