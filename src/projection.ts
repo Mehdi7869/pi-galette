@@ -71,6 +71,26 @@ export function signature(host: Host): string | undefined {
 
 const ownerKey = Symbol.for('pi-galette/owner');
 
+/**
+ * Shape checks: every private Pi member the projection uses exists with the type it expects.
+ * Returns what differs, or undefined. Instance fields are checked on a fresh component.
+ */
+export function shapeMismatch(host: Host): string | undefined {
+  const { AssistantMessageComponent, InteractiveMode } = host.pi;
+  const { Container, MouseRegion } = host.tui;
+  // pi-private: patch:InteractiveMode.setToolsExpanded
+  const mode = Object.getOwnPropertyDescriptor(InteractiveMode.prototype, 'setToolsExpanded');
+  if (typeof mode?.value !== 'function' || !mode.writable) return 'InteractiveMode.setToolsExpanded';
+  if (typeof Container.prototype.render !== 'function') return 'Container.render';
+  const thinking = new AssistantMessageComponent({ role: 'assistant', content: [{ type: 'thinking', thinking: 'x' }], stopReason: 'stop' } as never, true);
+  // pi-private: read:AssistantMessageComponent.hideThinkingBlock, read:AssistantMessageComponent.contentContainer
+  const state = thinking as unknown as Partial<AssistantState>;
+  if (typeof state.hideThinkingBlock !== 'boolean') return 'AssistantMessageComponent.hideThinkingBlock';
+  const children = state.contentContainer instanceof Container ? state.contentContainer.children : undefined;
+  if (!Array.isArray(children) || !children.some(child => child instanceof MouseRegion)) return 'AssistantMessageComponent.contentContainer';
+  return undefined;
+}
+
 /** Install the projection. Returns a dispose function, or undefined when Pi's shapes differ. */
 export function installProjection(host: Host): (() => void) | undefined {
   const { ToolExecutionComponent, AssistantMessageComponent, UserMessageComponent, SkillInvocationMessageComponent, InteractiveMode } = host.pi;
@@ -87,7 +107,7 @@ export function installProjection(host: Host): (() => void) | undefined {
   // pi-private: patch:InteractiveMode.setToolsExpanded
   const modeDescriptor = Object.getOwnPropertyDescriptor(modeProto, 'setToolsExpanded');
   const sig = signature(host);
-  if (proto[ownerKey] || !descriptor?.writable || !modeDescriptor?.writable || !sig || !KNOWN_SIGNATURES.has(sig)) {
+  if (proto[ownerKey] || !descriptor?.writable || shapeMismatch(host) || !sig || !KNOWN_SIGNATURES.has(sig)) {
     host.notify(proto[ownerKey] ? 'another copy is already active' : 'Pi internals differ from 1.8.0; Pi renders natively');
     return undefined;
   }

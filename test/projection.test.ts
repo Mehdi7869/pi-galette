@@ -421,6 +421,29 @@ for (const build of builds) describe(build.name, () => {
     assert.equal(Tui.Container.prototype.render, original, 'neither patch installs');
   });
 
+  test('the guard steps aside when a private member Pi uses is renamed or missing', () => {
+    class Renamed extends Pi.AssistantMessageComponent {
+      constructor(...args: ConstructorParameters<typeof Pi.AssistantMessageComponent>) {
+        super(...args);
+        const self = this as unknown as Record<string, unknown>;
+        self.blocks = self.contentContainer;
+        delete self.contentContainer;
+      }
+    }
+    class NoExpand extends Pi.InteractiveMode {}
+    Object.defineProperty(NoExpand.prototype, 'setToolsExpanded', { value: undefined });
+    const transcript = chat(user('go'), thinking(), read('a.ts'), says('ok'));
+    const native = [...transcript.render(W)];
+    const render = Tui.Container.prototype.render;
+    for (const pi of [{ ...Pi, AssistantMessageComponent: Renamed }, { ...Pi, InteractiveMode: NoExpand }]) {
+      const h = host({ pi: pi as never });
+      assert.equal(installProjection(h), undefined);
+      assert.equal(Tui.Container.prototype.render, render, 'nothing installed');
+      assert.deepEqual([...transcript.render(W)], native);
+      assert.equal(h.notices.length, 1);
+    }
+  });
+
   test('only one copy installs at a time', t => {
     install(t);
     const h = host();
