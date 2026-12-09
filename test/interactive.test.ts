@@ -74,9 +74,10 @@ test('a Pi that renames chatContainer gets a notice and native rendering', { ski
     });
     assert.ok(renamed.length >= 2, `renamed in dist and the bundle: ${renamed.join(', ')}`);
     for (const name of ['src', 'test', 'package.json']) cpSync(join(root, name), join(dir, name), { recursive: true });
-    // A nested run of the test above in the copy; NODE_TEST_CONTEXT would make it a no-op.
-    const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-    const run = spawnSync(process.execPath, ['--test', '--test-name-pattern=installs on Pi.s chat', 'test/interactive.test.ts'], { cwd: dir, encoding: 'utf8', timeout: 100_000, env: { ...env, PI_GALETTE_MATRIX: 'mutant' } });
+    // A nested run of the test above in the copy, always in TAP. NODE_TEST_CONTEXT would make it a
+    // no-op, and NODE_OPTIONS could add a second reporter.
+    const { NODE_TEST_CONTEXT: _, NODE_OPTIONS: __, ...env } = process.env;
+    const run = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-reporter-destination=stdout', '--test-name-pattern=installs on Pi.s chat', 'test/interactive.test.ts'], { cwd: dir, encoding: 'utf8', timeout: 100_000, env: { ...env, PI_GALETTE_MATRIX: 'mutant' } });
     assert.notEqual(run.status, 0, `the interactive test fails on the mutant\n${run.stdout}${run.stderr}`);
     const notice = /Warning: pi-galette: Pi's InteractiveMode\.chatContainer differs; Pi renders natively/g;
     // Each build's test fails on the notice (TAP prints it twice per failure).
