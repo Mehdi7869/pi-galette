@@ -3,7 +3,11 @@
 // private-allowlist.json, and the allowlist never gains an entry it didn't have when it was added.
 // src/pi-private.ts is the only file allowed any. Outside it, the TypeScript checker finds every
 // way to reach a private member or patch Pi's objects:
-// - a read, bracket read, destructuring or `in` test that resolves to a private or protected member;
+// - a read, bracket read or destructuring that resolves to a private or protected member;
+// - dynamic access, the ways to reach a member the types don't name: every `in` test, `for...in`
+//   loop and type predicate (`x is T`, `asserts x is T`); a read of, destructuring of, or type given
+//   to an `any` value (JSON.parse's result); and a read through an index signature under the name
+//   of a member Pi declares private or protected (`const r: Record<string, unknown> = { ...m }`);
 // - a type assertion (`as T`, `<T>x`, `as unknown as T`, `as any`; only `as const` is allowed),
 //   `any`, or a `@ts-ignore`/`@ts-expect-error`/`@ts-nocheck` comment;
 // - a value given a type that has members its own type lacks (`const o: object = x;
@@ -21,7 +25,7 @@ const LIST = 'private-allowlist.json';
 const SEAM = 'pi-private.ts';
 const SUSPECT = [/\bas unknown as\b/, /\bas any\b/, /:\s*any\b/, /\.prototype\.\w+\s*=[^=]/, /\bdefineProperty\(/, /\bgetOwnPropertyDescriptor\(/];
 const TAG = /pi-private: ([\w.:-]+(?:, [\w.:-]+)*)/g;
-const REFLECTION = new Set(['getOwnPropertyDescriptor', 'getOwnPropertyDescriptors', 'getOwnPropertyNames', 'getOwnPropertySymbols', 'defineProperty', 'defineProperties', 'keys', 'values', 'entries', 'assign', 'getPrototypeOf', 'setPrototypeOf', 'fromEntries']);
+const REFLECTION = new Set(['getOwnPropertyDescriptor', 'getOwnPropertyDescriptors', 'getOwnPropertyNames', 'getOwnPropertySymbols', 'defineProperty', 'defineProperties', 'keys', 'values', 'entries', 'assign', 'hasOwn', 'getPrototypeOf', 'setPrototypeOf', 'fromEntries']);
 
 const args = process.argv.slice(2);
 const dirs = args[0] === '--src' ? args.slice(1).map(dir => resolve(dir)) : [join(root, 'src')];
@@ -85,7 +89,7 @@ function member(node) {
  */
 function gained(source, target) {
   if (!source || !target || source === target) return [];
-  if (source.flags & (ts.TypeFlags.Any | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike)) return [];
+  if (source.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike)) return [];
   const from = checker.getApparentType(checker.getNonNullableType(source));
   const to = checker.getNonNullableType(target);
   const extra = type => checker.getPropertiesOfType(type)
@@ -141,14 +145,41 @@ function reflection(node) {
   return declaration && ts.isVariableDeclaration(declaration) && declaration.initializer && named(declaration.initializer, 'Object') ? 'Object reflection' : undefined;
 }
 
-/** A read, bracket read, destructuring or `in` test of a private Pi member. */
+const isAny = node => (checker.getTypeAtLocation(node).flags & ts.TypeFlags.Any) !== 0;
+const receiver = node => (ts.isBindingElement(node) ? node.parent : node.expression);
+const nameOf = node => {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isElementAccessExpression(node)) return keyOf(node.argumentExpression);
+  return node.propertyName && !ts.isComputedPropertyName(node.propertyName) ? node.propertyName.text : ts.isIdentifier(node.name) ? node.name.text : undefined;
+};
+
+/** The names of every member Pi declares private or protected, from its declaration files. */
+const piHidden = new Set();
+for (const file of program.getSourceFiles()) {
+  if (!file.isDeclarationFile || !file.fileName.includes('@earendil-works')) continue;
+  const visit = node => {
+    if (ts.isClassElement(node) && node.name && (ts.isPrivateIdentifier(node.name) || ts.getCombinedModifierFlags(node) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected))) piHidden.add(node.name.getText());
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+}
+
+/** A read, bracket read or destructuring of a private Pi member, or one the types don't name. */
 function privateRead(node) {
-  if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isBindingElement(node)) {
-    const symbol = member(node);
-    return hidden(symbol) ? `private member ${symbol.name}` : undefined;
-  }
-  if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.InKeyword) return undefined;
-  return hidden(propertyOf(own(node.right), keyOf(node.left))) ? `private member ${keyOf(node.left)}` : undefined;
+  if (!(ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isBindingElement(node))) return undefined;
+  if (ts.isBindingElement(node) && !ts.isObjectBindingPattern(node.parent)) return undefined;
+  if (isAny(receiver(node))) return `read of an any value: ${node.getText()}`;
+  const symbol = member(node);
+  if (hidden(symbol)) return `private member ${symbol.name}`;
+  const name = nameOf(node);
+  return piHidden.has(name) && !propertyOf(checker.getTypeAtLocation(receiver(node)), name) ? `index-signature read of Pi's private ${name}` : undefined;
+}
+
+/** Access by a name the types don't check: `in`, `for...in`, a type predicate. */
+function dynamic(node) {
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.InKeyword) return `\`in\` test: ${node.getText()}`;
+  if (ts.isForInStatement(node)) return '`for...in` loop';
+  return ts.isTypePredicateNode(node) ? `type predicate: ${node.getText()}` : undefined;
 }
 
 /** A type assertion (only `as const` is allowed) or `any`. */
@@ -167,7 +198,7 @@ function renamed(node) {
 }
 
 /** What a node outside the seam does that only the seam may do, or undefined. */
-const offence = node => escape(node) ?? privateRead(node) ?? reflection(node) ?? patch(node) ?? renamed(node);
+const offence = node => escape(node) ?? privateRead(node) ?? dynamic(node) ?? reflection(node) ?? patch(node) ?? renamed(node);
 
 function scan(file) {
   const source = program.getSourceFile(file);

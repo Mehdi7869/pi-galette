@@ -129,12 +129,25 @@ chat.render (own property) ──▶ project: runs, rules, parts ──▶ Pi's 
 Each private use is listed in `private-allowlist.json`. `npm run
 check:private` fails if a use isn't listed or tagged, if one appears outside
 `src/pi-private.ts`, or if the list gains an entry. Outside that file it reads
-the code with the TypeScript checker, so it finds a use in any form: a dot or
-bracket read, destructuring or `in` test of a member Pi declares private or
-protected; any type assertion but `as const`, `any`, and `@ts-ignore`; a value
-given a type with members its own type lacks (`object`, then `{ field?: T }`);
-`Reflect` and `Object`'s property reflection; and assignments to methods or
-prototypes. `test/private.test.ts` adds each form to a copy of `src` and
+the code with the TypeScript checker and fails on:
+
+- a dot or bracket read, or destructuring, of a member Pi declares private or
+  protected;
+- any type assertion but `as const`, `any`, and `@ts-ignore`,
+  `@ts-expect-error` or `@ts-nocheck`;
+- a value given a type with members its own type lacks (`object`, then
+  `{ field?: T }`);
+- dynamic access, which reaches a member the types don't name: every `in`
+  test (so `unknown` narrowed by `"field" in x` is caught at the `in`),
+  `for...in` loop and type predicate (`x is T`, `asserts x is T`); a read,
+  destructuring or typing of an `any` value, such as `JSON.parse`'s result;
+  and a read through an index signature under the name of a member Pi
+  declares private or protected (`{ ...mode }` into a `Record`);
+- `Reflect` and `Object`'s property reflection (`keys`, `hasOwn`,
+  `getOwnPropertyDescriptor`, ...);
+- assignments to methods or prototypes.
+
+`test/private.test.ts` adds each form to a copy of `src` and
 expects the check to fail.
 
 | Module | Job |

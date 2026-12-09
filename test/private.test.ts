@@ -12,6 +12,7 @@ import type { Component, Container } from '@earendil-works/pi-tui';
 declare const m: Pi.ToolExecutionComponent;
 declare const c: Container;
 declare const k: Component;
+declare const mode: Pi.InteractiveMode;
 `;
 const mutants: Record<string, string> = {
   'bracket read': `void m['result'];`,
@@ -32,6 +33,15 @@ const mutants: Record<string, string> = {
   destructuring: `const { result } = m; void result;`,
   'computed destructuring': `const { ['result']: r } = m; void r;`,
   'in test': `void ('result' in m);`,
+  'in test on unknown, then a read': `function peek(x: unknown) { return typeof x === 'object' && x !== null && 'chatContainer' in x ? x.chatContainer : undefined; } peek(mode);`,
+  'in test on a widened local': `const u: unknown = mode; if (typeof u === 'object' && u !== null && 'contentContainer' in u) void u.contentContainer;`,
+  'a type predicate': `function has(x: unknown): x is { chatContainer: unknown } { return !!x; } const u: unknown = mode; if (has(u)) void u.chatContainer;`,
+  'an assertion predicate': `function has(x: unknown): asserts x is { chatContainer: unknown } { void x; } const u: unknown = mode; has(u); void u.chatContainer;`,
+  'a read through any from a library': `void JSON.parse(JSON.stringify(m)).result;`,
+  'any given a type': `const w: { chatContainer?: unknown } = JSON.parse('{}'); void w;`,
+  'a spread read through an index signature': `const r: Record<string, unknown> = { ...mode }; void r['chatContainer'];`,
+  'for...in': `for (const key in mode) void key;`,
+  'Object.hasOwn': `void Object.hasOwn(mode, 'chatContainer');`,
   'Reflect.get': `void Reflect.get(m, 'result');`,
   'Reflect, aliased': `const { get } = Reflect; void get(m, 'result');`,
   'Object.getOwnPropertyDescriptor': `void Object.getOwnPropertyDescriptor(m, 'result');`,
