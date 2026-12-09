@@ -31,7 +31,10 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "check:matrix": "node scripts/matrix.mjs",
+    "check:private": "node scripts/private.mjs",
+    "check:size": "uvx -q lizard -C 15 -L 60 -w src"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

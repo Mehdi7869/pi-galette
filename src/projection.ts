@@ -68,9 +68,11 @@ function dependencies(host: Host): unknown[] {
     host.tui.Container.prototype.render,
     host.tui.Container.prototype.handleMouse,
     ToolExecutionComponent.prototype.render,
+    // pi-private: read:method-source-hashes
     (ToolExecutionComponent.prototype as unknown as { updateDisplay: unknown }).updateDisplay,
     AssistantMessageComponent.prototype.render,
     AssistantMessageComponent.prototype.updateContent,
+    // pi-private: read:method-source-hashes
     (InteractiveMode?.prototype as unknown as ModeProto | undefined)?.setToolsExpanded,
   ];
 }
@@ -94,8 +96,11 @@ export function installProjection(host: Host): (() => void) | undefined {
     return undefined;
   }
   const proto = Container.prototype as Container & { [ownerKey]?: unknown };
+  // pi-private: patch:chat.render
   const descriptor = Object.getOwnPropertyDescriptor(proto, 'render');
+  // pi-private: patch:InteractiveMode.setToolsExpanded
   const modeProto = InteractiveMode.prototype as unknown as ModeProto;
+  // pi-private: patch:InteractiveMode.setToolsExpanded
   const modeDescriptor = Object.getOwnPropertyDescriptor(modeProto, 'setToolsExpanded');
   const sig = signature(host);
   if (proto[ownerKey] || !descriptor?.writable || !modeDescriptor?.writable || !sig || !KNOWN_SIGNATURES.has(sig)) {
@@ -120,6 +125,7 @@ export function installProjection(host: Host): (() => void) | undefined {
   // here can't throw around Pi's call. A disposed install left in another wrapper's chain only calls Pi.
   function setToolsExpanded(this: ModeProto, value: boolean): void {
     if (!active) return originalSetToolsExpanded.call(this, value);
+    // pi-private: read:InteractiveMode.chatContainer, read:InteractiveMode.toolOutputExpanded
     chat = this.chatContainer;
     const before = this.toolOutputExpanded;
     originalSetToolsExpanded.call(this, value);
@@ -135,6 +141,7 @@ export function installProjection(host: Host): (() => void) | undefined {
   /** An assistant component that shows nothing but folded thinking. */
   function isThinkingStep(child: Component): boolean {
     if (!(child instanceof AssistantMessageComponent)) return false;
+    // pi-private: read:AssistantMessageComponent.hideThinkingBlock, read:AssistantMessageComponent.lastMessage
     const state = child as unknown as AssistantState;
     const message = state.lastMessage;
     if (!state.hideThinkingBlock || !message) return false;
@@ -152,6 +159,7 @@ export function installProjection(host: Host): (() => void) | undefined {
 
   /** Pi's call header on one line: rendered wide enough not to wrap, and cut to the row later. */
   function toolTitle(tool: Component): string {
+    // pi-private: read:ToolExecutionComponent.toolDefinition, read:ToolExecutionComponent.contentText, read:ToolExecutionComponent.selfRenderContainer, read:ToolExecutionComponent.contentBox
     const state = tool as unknown as ToolState;
     if (!state.toolDefinition) return state.contentText.text.split('\n')[0] ?? '';
     if (state.toolDefinition.renderShell === 'self') {
@@ -164,6 +172,7 @@ export function installProjection(host: Host): (() => void) | undefined {
   }
 
   function thinkingTitle(assistant: Component, width: number): string {
+    // pi-private: read:AssistantMessageComponent.contentContainer
     const region = (assistant as unknown as AssistantState).contentContainer.children.find(child => !(child instanceof Spacer));
     return region ? firstLine(region.render(width)) : '';
   }
@@ -172,6 +181,7 @@ export function installProjection(host: Host): (() => void) | undefined {
 
   function stepOf(child: Component, width: number): Step {
     if (child instanceof AssistantMessageComponent) return { status: 'thinking', title: thinkingTitle(child, width) };
+    // pi-private: read:ToolExecutionComponent.isPartial, read:ToolExecutionComponent.result
     const state = child as unknown as ToolState;
     const title = toolTitle(child);
     if (state.isPartial) return { status: 'running', title };
@@ -331,11 +341,14 @@ export function installProjection(host: Host): (() => void) | undefined {
 
   function dispose(): void {
     active = false;
+    // pi-private: patch:chat.render
     if (proto.render === render) Object.defineProperty(proto, 'render', descriptor!);
+    // pi-private: patch:InteractiveMode.setToolsExpanded
     if (modeProto.setToolsExpanded === setToolsExpanded) Object.defineProperty(modeProto, 'setToolsExpanded', modeDescriptor!);
     if (proto[ownerKey] === dispose) delete proto[ownerKey];
   }
 
+  // pi-private: patch:chat.render
   Object.defineProperty(proto, ownerKey, { value: dispose, configurable: true });
   proto.render = render;
   modeProto.setToolsExpanded = setToolsExpanded;
