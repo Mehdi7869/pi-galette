@@ -183,12 +183,14 @@ for (const build of builds) describe(build.name, () => {
     const steps = [make('bash', { command: 'ls' }, Pi.createBashToolDefinition('/w'), true), make('edit', { path: 'a.ts', edits: [{ oldText: 'a', newText: 'b' }] }, Pi.createEditToolDefinition('/w'), false)];
     const headers = steps.map(step => nativeHeader(step, W));
     assert.equal(plain(headers[0]!), '[sandbox] $ ls', 'Pi draws the decoration');
-    assert.match(plain(headers[1]!), /^\[sandbox\] +edit a\.ts$/);
     install(t);
     const lines = chat(...steps).render(W);
     assert.ok(lines[1]!.startsWith(` ${theme.fg('dim', '▸')} ${theme.fg('success', '✓')} ${headers[0]}`), JSON.stringify(lines[1]));
     assert.ok(lines[1]!.endsWith(theme.fg('dim', '0.1s')));
-    assert.ok(lines[2]!.startsWith(`   ${theme.fg('dim', '…')} ${headers[1]}`), JSON.stringify(lines[2]));
+    // edit draws its own box: the fold drops the box's fill and keeps the decoration's colors.
+    assert.ok(lines[2]!.startsWith(`   ${theme.fg('dim', '…')} ${theme.fg('warning', '[sandbox] ')} ${theme.fg('toolTitle', 'edit')}`), JSON.stringify(lines[2]));
+    assert.match(plain(lines[2]!), /^   … \[sandbox\] +edit a\.ts$/);
+    for (const row of lines.slice(1, 3)) assert.doesNotMatch(row, /\x1b\[(48;|49m)/, 'no box fill, none left open');
     for (const step of steps) step.updateResult({ content: [], isError: false } as never); // stops Pi's timers
   });
 

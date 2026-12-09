@@ -160,6 +160,25 @@ const ZONE_MARK = /\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
 /** A box line without its fill: the background Pi paints behind a header, and its padding. */
 const unfill = (line: string) => line.replace(/^\x1b\[[\d;]*m/, '').replace(/\x1b\[49m$/, '');
 
+/** A background SGR (Pi's box fill), and the reset that closes it. */
+const FILL = /\x1b\[(?:4[0-7]|48;[\d;]*|10[0-7])m/;
+const FILLS = new RegExp(FILL.source, 'g');
+const FILL_RESET = '\x1b[49m';
+
+/**
+ * `drawn` (a line an outer extension decorated) without the fill Pi's box paints in `own` (the
+ * box's line as galette drew it): the box's span loses its fill and reset, the decoration keeps its
+ * bytes. Any background still open at the end is closed, so it never paints past the title.
+ */
+const unfillAs = (own: string, drawn: string) => {
+  const fill = FILL.exec(own);
+  if (drawn === own) return unfill(own);
+  if (fill?.index !== 0) return drawn;
+  const line = drawn.includes(own) ? drawn.replace(own, unfill(own)) : drawn.replace(fill[0], '');
+  const opened = [...line.matchAll(FILLS)].at(-1)?.index ?? -1;
+  return opened > line.lastIndexOf(FILL_RESET) ? line + FILL_RESET : line;
+};
+
 /**
  * Presents Pi's chat children through runs: consecutive steps (tools and folded thinking) become one
  * RunView, a faint rule precedes every user message but the first, and everything else passes
@@ -330,7 +349,8 @@ export class Projection {
   private decorated(header: Header, clean?: (line: string) => string): string | undefined {
     if (!header.drawn) return undefined;
     const own = this.firstLine(header.drawn.own, clean).replace(ZONE_MARK, '');
-    const drawn = this.firstLine(header.drawn.outer, unfill);
+    const box = header.selfRender ? this.firstLine(header.drawn.own) : undefined;
+    const drawn = this.firstLine(header.drawn.outer, box === undefined ? unfill : line => unfillAs(box, line));
     return own && drawn.replace(ZONE_MARK, '') !== own ? drawn : undefined;
   }
 
