@@ -4,13 +4,19 @@ Fold [Pi](https://pi.dev)'s thinking and tool calls into one-line rows, so the
 transcript reads like a conversation again. Agent messages stay visible.
 Everything else is one click away, exactly as Pi drew it.
 
-> **Pre-release.** pi-galette isn't published yet, so the commands below won't
-> work until the first release. Screenshots come with it.
+![A Pi transcript with thinking and tool calls folded into one-line rows, a failed edit marked ✗](docs/images/folded.png)
 
 ## Install
 
 ```sh
 pi install git:github.com/campfireshuffle/pi-galette
+```
+
+Or from a local clone:
+
+```sh
+git clone https://github.com/campfireshuffle/pi-galette
+pi install ./pi-galette
 ```
 
 To try it for one session without changing your settings:
@@ -37,8 +43,10 @@ moves out of order.
 - **Inside a run**, Pi works as usual: click a tool to see its full output, or
   click `Thinking...` to read it.
 
-Each row shows Pi's own header for that step, with a status mark and how long
-it took:
+![An open run: Pi's own tool boxes behind a thin rail, with ▾ to fold it](docs/images/open.png)
+
+Each row shows Pi's own header for that step, with a status mark and its
+duration:
 
 | Mark | Meaning |
 |---|---|
@@ -46,6 +54,10 @@ it took:
 | `✗` | Failed. Open the run to see Pi's red error box. |
 | `…` | Running |
 | `∴` | Thinking |
+
+If pi-galette can't read a step's state, or can't fold its header to one clean
+line, that step shows Pi's own lines inside the run instead of a row. It never
+guesses.
 
 ## Uninstall
 
