@@ -1,7 +1,7 @@
 // check:private: the private Pi members pi-galette reads and the methods it patches.
 // Every use carries a `pi-private: <id>` tag on its line or the line above, every id is in
-// private-allowlist.json, and the allowlist never gains an entry main's doesn't have (the baseline is
-// the merge base with main, or the previous commit on main itself).
+// private-allowlist.json, and the allowlist has no entry missing from any baseline: HEAD, HEAD~1 when
+// HEAD is on main, and the merge bases with main and origin/main (see ratchet below).
 // src/pi-private.ts is the only file allowed any. Outside it, the TypeScript checker finds every
 // way to reach a private member or patch Pi's objects:
 // - a read, bracket read or destructuring that resolves to a private or protected member;
@@ -229,18 +229,39 @@ for (const dir of dirs) {
   for (const id of ids) if (!used.has(id)) problems.push(`${relative(root, dir)}: "${id}" is no longer used; remove it from ${LIST}`);
 }
 
-// The allowlist only shrinks: compare with main's, at the merge base (the previous commit on main).
+// The allowlist only shrinks. Every baseline that exists is checked, none chosen: HEAD (an
+// uncommitted re-add), HEAD~1 when HEAD is on main (a committed re-add on main), and the merge
+// bases with main and origin/main. With no baseline but HEAD's own commit, it fails loudly.
 const git = (...command) => execFileSync('git', command, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const tryGit = (...command) => { try { return git(...command); } catch { return undefined; } };
-const head = git('rev-parse', 'HEAD');
-const base = ['main', 'origin/main'].map(ref => tryGit('merge-base', 'HEAD', ref)).find(Boolean);
-const baseline = base === head ? tryGit('rev-parse', `${head}~1`) : base;
-if (!baseline) problems.push(`${LIST}: no main branch to compare with; the allowlist only shrinks`);
-else {
-  const before = tryGit('show', `${baseline}:${LIST}`);
-  const start = new Set(before === undefined ? [] : JSON.parse(before).map(entry => entry.id));
-  for (const id of ids) if (!start.has(id)) problems.push(`${LIST}: "${id}" is not in main's allowlist (${baseline.slice(0, 7)}); the allowlist only shrinks`);
+const TRIED = 'HEAD~1 (when HEAD is on main), merge-base HEAD main, merge-base HEAD origin/main';
+
+/** Each baseline that exists, as [name, commit]. */
+function baselines() {
+  const head = git('rev-parse', 'HEAD');
+  const found = [['HEAD', head]];
+  const bases = ['main', 'origin/main'].map(ref => [`merge-base with ${ref}`, tryGit('merge-base', 'HEAD', ref)]);
+  const onMain = bases.some(([, base]) => base === head);
+  if (onMain) found.push(['HEAD~1', tryGit('rev-parse', '--verify', '-q', `${head}~1`)]);
+  return [...found, ...bases].filter(([, commit]) => commit);
 }
+
+/** Fails on an id missing from any baseline's allowlist; a commit from before the allowlist is skipped. */
+function ratchet() {
+  const lists = baselines().flatMap(([name, commit]) => {
+    const before = tryGit('show', `${commit}:${LIST}`);
+    return before === undefined ? [] : [[name, commit, new Set(JSON.parse(before).map(entry => entry.id))]];
+  });
+  const head = git('rev-parse', 'HEAD');
+  if (!lists.some(([, commit]) => commit !== head)) {
+    const shallow = tryGit('rev-parse', '--is-shallow-repository') === 'true' ? ' This clone is shallow: run git fetch --unshallow, or git fetch --depth=<n> origin main.' : '';
+    problems.push(`${LIST}: no baseline besides HEAD to compare with (tried ${TRIED}); the allowlist only shrinks. Fetch main's history (git fetch origin main).${shallow}`);
+  }
+  for (const [name, commit, start] of lists) {
+    for (const id of ids) if (!start.has(id)) problems.push(`${LIST}: "${id}" is not in the allowlist at ${name} (${commit.slice(0, 7)}); the allowlist only shrinks`);
+  }
+}
+ratchet();
 
 if (problems.length) {
   console.error(problems.join('\n'));

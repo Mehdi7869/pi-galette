@@ -78,7 +78,8 @@ test('check:private fails on every form of private use outside src/pi-private.ts
   assert.equal(run.status, 1);
 });
 
-// The allowlist only shrinks: an entry main's allowlist lacks fails, even one an earlier allowlist had.
+// The allowlist only shrinks: an entry a baseline's allowlist lacks fails, even one an earlier allowlist
+// had. With no baseline besides HEAD (a depth-1 clone, no main), it must fail loudly instead.
 test('check:private fails when the allowlist regains a removed entry', { skip: !!process.env.PI_GALETTE_MATRIX && 'in check:matrix' }, t => {
   const dir = join(root, '.mutants-list');
   rmSync(dir, { recursive: true, force: true });
@@ -92,5 +93,10 @@ test('check:private fails when the allowlist regains a removed entry', { skip: !
   writeFileSync(join(dir, 'allowlist.json'), JSON.stringify([...list, { id, kind: 'read', what: 'a removed read, back' }]));
   const run = spawnSync(process.execPath, [join(root, 'scripts/private.mjs'), '--list', join(dir, 'allowlist.json'), '--src', src], { encoding: 'utf8' });
   assert.equal(run.status, 1, run.stdout);
-  assert.match(run.stderr, new RegExp(`"${id}" is not in main's allowlist`));
+  assert.match(run.stderr, new RegExp(`"${id}" is not in the allowlist at HEAD `));
+  const git = (...args: string[]) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  const depth1 = git('rev-parse', '--is-shallow-repository').stdout.trim() === 'true' && git('rev-list', '--count', 'HEAD').stdout.trim() === '1';
+  const main = ['main', 'origin/main'].some(ref => git('rev-parse', '--verify', '-q', ref).status === 0);
+  if (depth1 || !main) assert.match(run.stderr, /no baseline besides HEAD to compare with \(tried /);
+  else assert.match(run.stderr, new RegExp(`"${id}" is not in the allowlist at (HEAD~1|merge-base with)`));
 });

@@ -130,9 +130,12 @@ chat.render (own property) ──▶ project: runs, rules, parts ──▶ Pi's 
 
 Each private use is listed in `private-allowlist.json`. `npm run
 check:private` fails if a use isn't listed or tagged, if one appears outside
-`src/pi-private.ts`, or if the list has an entry main's list lacks (the
-baseline is the merge base with main, or the previous commit on main), so a
-removed use can't come back. Outside that file it reads the code with the
+`src/pi-private.ts`, or if the working tree's list has an entry missing from
+any baseline that exists: HEAD, HEAD~1 when HEAD is on main, the merge base
+with `main`, and the merge base with `origin/main` (one from before the list
+existed is skipped). It checks them all rather than choosing one. With no
+baseline besides HEAD's own commit, as in a depth-1 clone, it fails and names
+the refs it tried. Outside that file it reads the code with the
 TypeScript checker and fails on:
 
 - a dot or bracket read, or destructuring, of a member Pi declares private or

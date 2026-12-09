@@ -26,8 +26,16 @@ Before opening a pull request, run the checks:
 ```sh
 npm run check           # types, tests on both Pi builds, and unit size (lizard via uvx)
 npm run check:matrix    # the tests on Pi 1.6.0 and the three newest releases
-npm run check:private   # private Pi uses: only in src/pi-private.ts, listed in private-allowlist.json, which never gains an entry main's lacks
+npm run check:private   # private Pi uses: only in src/pi-private.ts, listed in private-allowlist.json, which only shrinks
 ```
+
+check:private fails if the working tree's `private-allowlist.json` has an entry
+missing from any of these baselines that exists: HEAD, HEAD~1 when HEAD is on
+main (main or origin/main contains it), the merge base with `main`, and the
+merge base with `origin/main`. A baseline from before the allowlist existed is
+skipped. With no baseline besides HEAD's own commit it fails and names the refs
+it tried; fetch main (`git fetch origin main`), and in a shallow clone run
+`git fetch --unshallow` or `git fetch --depth=<n> origin main`.
 
 `node scripts/perf.ts` reports render cost against native Pi; it never fails.
 
