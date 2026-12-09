@@ -32,12 +32,9 @@ export function installProjection(host: Host): (() => void) | undefined {
   const projection = new Projection(host, state);
   const original = host.tui.Container.prototype.render;
   let active = true;
-  // Pi's main chat container, the only one projected; lives as long as this install.
-  let chat: Container | undefined;
-  let releaseChat: (() => void) | undefined;
 
   function render(this: Container, width: number): ReturnType<Container['render']> {
-    if (!active || this !== chat) return original.call(this, width);
+    if (!active || this !== chat.current) return original.call(this, width);
     const source = this.children;
     try {
       this.children = projection.project(source, width);
@@ -52,16 +49,11 @@ export function installProjection(host: Host): (() => void) | undefined {
     }
   }
 
-  function adopt(container: unknown): void {
-    if (container === chat || !(container instanceof host.tui.Container)) return;
-    releaseChat?.();
-    releaseChat = patchChatRender(container, render);
-    chat = releaseChat ? container : undefined;
-  }
+  const chat = new ChatSlot(host, render);
 
   // Pi's state before and after its own call, read through ctx.ui.getToolsExpanded.
   const restore = patchToolsExpanded(host, (call, container) => {
-    adopt(container);
+    chat.adopt(container);
     const before = host.toolsExpanded();
     call();
     const after = host.toolsExpanded();
@@ -71,18 +63,42 @@ export function installProjection(host: Host): (() => void) | undefined {
 
   function dispose(): void {
     active = false;
-    releaseChat?.();
-    releaseChat = undefined;
-    chat = undefined;
+    chat.release();
     restore!();
   }
-  return handshake(host, dispose, () => chat !== undefined);
+  return handshake(host, dispose, chat);
+}
+
+/** Pi's main chat container, the only one projected, with its render patch. Lives as long as one install. */
+class ChatSlot {
+  current: Container | undefined;
+  private releaseRender: (() => void) | undefined;
+  private readonly host: Host;
+  private readonly render: Container['render'];
+
+  constructor(host: Host, render: Container['render']) {
+    this.host = host;
+    this.render = render;
+  }
+
+  adopt(container: unknown): void {
+    if (container === this.current || !(container instanceof this.host.tui.Container)) return;
+    this.release();
+    this.releaseRender = patchChatRender(container, this.render);
+    this.current = this.releaseRender ? container : undefined;
+  }
+
+  release(): void {
+    this.releaseRender?.();
+    this.releaseRender = undefined;
+    this.current = undefined;
+  }
 }
 
 /** The shape check of chatContainer: a no-op setToolsExpanded call for Pi, which hands it over. */
-function handshake(host: Host, dispose: () => void, adopted: () => boolean): (() => void) | undefined {
+function handshake(host: Host, dispose: () => void, chat: ChatSlot): (() => void) | undefined {
   host.setToolsExpanded(host.toolsExpanded());
-  if (adopted()) return dispose;
+  if (chat.current) return dispose;
   dispose();
   return void host.notify("Pi's InteractiveMode.chatContainer differs; Pi renders natively");
 }
