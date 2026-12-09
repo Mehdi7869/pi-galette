@@ -153,6 +153,7 @@ export class Projection {
   private readonly runs = new WeakMap<Component, RunView>();
   private readonly rules = new WeakMap<Component, Component>();
   private readonly parts = new WeakMap<Component, Part[]>();
+  private readonly steps = new WeakMap<Component, { lines: readonly string[]; header?: Header; context?: CallContext; failure: string; step: Step }>();
 
   constructor(host: Host, state: OpenState) {
     this.host = host;
@@ -224,9 +225,21 @@ export class Projection {
     const width = !open && member instanceof Part ? member.chatWidth : innerWidth;
     const { lines, header } = renderCapturing(member, width);
     if (lines.length === 0) return undefined;
+    // Pi's lines and the header context are new objects whenever anything changes, so an equal key
+    // means the same step. Lifetime: the member's, at most one entry each.
+    const failure = this.host.theme().fg('error', '✗');
+    const key = { lines, header, context: header?.context, failure };
+    const cached = this.steps.get(member);
+    if (cached && cached.lines === lines && cached.header === header && cached.context === key.context && cached.failure === failure) return cached.step;
+    const step = this.step(member, lines, header, failure);
+    this.steps.set(member, { ...key, step });
+    return step;
+  }
+
+  private step(member: Component, lines: readonly string[], header: Header | undefined, failure: string): Step {
     if (!(member instanceof this.host.pi.ToolExecutionComponent)) return { status: 'thinking', title: this.firstLine(lines) };
     // Failure first: Pi's own row shows it, e.g. a nested Codemode call it draws as a red ✗, even while running.
-    const failed = lines.some(line => line.includes(this.host.theme().fg('error', '✗')));
+    const failed = lines.some(line => line.includes(failure));
     return header ? this.headerStep(header, failed) : this.drawnStep(lines, failed);
   }
 

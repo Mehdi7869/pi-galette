@@ -61,7 +61,7 @@ export class RunView implements Component {
     const innerWidth = Math.max(1, width - 2);
     const open = this.state.isOpen(this.members);
     const steps = this.members.flatMap(member => this.describe(member, innerWidth, open) ?? []);
-    if (!open) return ['', ...steps.map((step, index) => row(this.host, theme, step, index === 0, width))];
+    if (!open) return this.folded(steps, width, theme);
     this.state.setOpen(this.members, true);
     this.inner.children = this.members;
     const lines = this.inner.render(innerWidth);
@@ -75,6 +75,18 @@ export class RunView implements Component {
       ...lines.map(line => edge('│') + line + pad(line) + edge('│')),
       edge(`╰${'─'.repeat(innerWidth)}╯`),
     ];
+  }
+
+  // The last folded rows, reused while the steps (cached by the projection) and width are the same.
+  private rows?: { steps: Step[]; width: number; theme: string; lines: string[] };
+
+  private folded(steps: Step[], width: number, theme: Theme): readonly string[] {
+    const sample = theme.fg('dim', '▸');
+    const last = this.rows;
+    if (last && last.width === width && last.theme === sample && last.steps.length === steps.length && last.steps.every((step, i) => step === steps[i])) return last.lines;
+    const lines = ['', ...steps.map((step, index) => row(this.host, theme, step, index === 0, width))];
+    this.rows = { steps, width, theme: sample, lines };
+    return lines;
   }
 
   /** Folded: a click opens. Open: the top edge folds, the inside reaches Pi's components. */
