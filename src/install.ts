@@ -20,8 +20,10 @@ function guard(host: Host): string | undefined {
 
 /**
  * One install: shape checks, then two patches. setToolsExpanded opens or folds every run and hands
- * over Pi's chat container, whose render alone is projected. Any error while projecting uninstalls
- * and renders natively. Returns dispose, or undefined when nothing was installed.
+ * over Pi's chat container, whose render alone is projected. The install ends with a no-op
+ * setToolsExpanded call, the shape check of chatContainer: without a Container there, it uninstalls.
+ * Any error while projecting uninstalls and renders natively. Returns dispose, or undefined when
+ * nothing is installed.
  */
 export function installProjection(host: Host): (() => void) | undefined {
   const problem = guard(host);
@@ -74,5 +76,10 @@ export function installProjection(host: Host): (() => void) | undefined {
     chat = undefined;
     restore!();
   }
-  return dispose;
+
+  // A no-op for Pi; it hands over the chat container.
+  host.setToolsExpanded(host.toolsExpanded());
+  if (chat) return dispose;
+  dispose();
+  return void host.notify("Pi's InteractiveMode.chatContainer differs; Pi renders natively");
 }

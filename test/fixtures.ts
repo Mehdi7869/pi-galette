@@ -52,13 +52,15 @@ export function fixtures({ Pi, Tui }: Build) {
 
   const host = (overrides: Partial<Host> = {}): Host & { notices: string[] } => {
     const notices: string[] = [];
-    return { pi: Pi, tui: Tui, theme: () => theme, toolsExpanded: () => false, notify: message => notices.push(message), ...overrides, notices };
+    // Pi's ctx.ui.setToolsExpanded on a mode with an empty chat; tests adopt their own chat after.
+    const setToolsExpanded = (value: boolean) => void adopt(new Tui.Container(), value);
+    return { pi: Pi, tui: Tui, theme: () => theme, toolsExpanded: () => false, setToolsExpanded, notify: message => notices.push(message), ...overrides, notices };
   };
 
   /** Make `container` Pi's chat container, as the extension does: a no-op setToolsExpanded call from Pi's mode. */
-  const adopt = (container: Container) => {
-    const mode = { toolOutputExpanded: false, chatContainer: container };
-    (Pi.InteractiveMode.prototype as unknown as { setToolsExpanded(expanded: boolean): void }).setToolsExpanded.call(mode, false);
+  const adopt = (container: Container, expanded = false) => {
+    const mode = { toolOutputExpanded: expanded, chatContainer: container };
+    (Pi.InteractiveMode.prototype as unknown as { setToolsExpanded(expanded: boolean): void }).setToolsExpanded.call(mode, expanded);
     return container;
   };
 

@@ -4,3 +4,4 @@ dist/
 .matrix/
 node_modules
 .mutants/
+.mutants-chat/

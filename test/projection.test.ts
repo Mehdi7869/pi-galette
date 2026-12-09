@@ -448,6 +448,17 @@ for (const build of builds) describe(build.name, () => {
     }
   });
 
+  test('the guard steps aside when Pi\'s mode has no chatContainer', () => {
+    const proto = Pi.InteractiveMode.prototype as unknown as { setToolsExpanded(expanded: boolean): void };
+    const descriptor = Object.getOwnPropertyDescriptor(proto, 'setToolsExpanded');
+    const transcript = new Tui.Container();
+    const h = host({ setToolsExpanded: value => proto.setToolsExpanded.call({ toolOutputExpanded: value, chatPane: transcript }, value) });
+    assert.equal(installProjection(h), undefined);
+    assert.deepEqual(h.notices, ["Pi's InteractiveMode.chatContainer differs; Pi renders natively"]);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(proto, 'setToolsExpanded'), descriptor, 'nothing installed');
+    assert.ok(!Object.hasOwn(transcript, 'render'));
+  });
+
   test('only one copy installs at a time', t => {
     install(t);
     const h = host();

@@ -152,11 +152,11 @@ expects the check to fail.
 
 | Module | Job |
 |---|---|
-| `src/index.ts` | wiring: the tool renderer, `session_start`, `session_shutdown`, the handshake |
+| `src/index.ts` | wiring: the tool renderer, `session_start`, `session_shutdown` |
 | `src/pi-private.ts` | every private Pi use and its shape check |
 | `src/project.ts` | the `Header` pass-through, message parts, steps and runs |
 | `src/view.ts` | folded rows, the open frame, open state and the mouse |
-| `src/install.ts` | the guard, both patches, dispose and the fallback |
+| `src/install.ts` | the guard, both patches, the chat handshake, dispose and the fallback |
 
 ### The guard
 
@@ -168,15 +168,22 @@ It checks that:
 
 - the Pi classes and helpers it uses are exported,
 - `InteractiveMode.prototype.setToolsExpanded` is a writable method and no
-  other copy is active, and
+  other copy is active,
 - every private member it reads has the expected type, on a fresh
   thinking-only assistant component: `hideThinkingBlock` is a boolean and
-  `contentContainer` is a `Container` holding Pi's thinking region.
+  `contentContainer` is a `Container` holding Pi's thinking region, and
+- the session's mode has a `chatContainer` that is a `Container`: the
+  install ends with the no-op `setToolsExpanded` call, and if that call
+  doesn't hand over a `Container`, pi-galette uninstalls, shows the notice
+  "Pi's InteractiveMode.chatContainer differs", and Pi renders natively.
 
 It doesn't compare code or versions, so a Pi release that keeps these shapes
 keeps pi-galette working. `npm run check:matrix` runs the suite on Pi 1.6.0
 and the three newest releases on npm, and checks that pi-galette is active on
-each.
+each. `test/interactive.test.ts` loads `src/index.ts` with Pi's own resource
+loader into a real `InteractiveMode` (dist and the CLI bundle), so the matrix
+sees Pi's real `chatContainer`; its mutant renames that field in a copy of Pi
+and expects the notice.
 
 ### After the guard
 

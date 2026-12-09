@@ -23,10 +23,9 @@ export default function galette(pi: Pi.ExtensionAPI): void {
       tui: Tui,
       theme: () => ctx.ui.theme,
       toolsExpanded: () => ctx.ui.getToolsExpanded(),
+      setToolsExpanded: expanded => ctx.ui.setToolsExpanded(expanded),
       notify: message => ctx.ui.notify(`pi-galette: ${message}`, 'warning'),
     });
-    // A no-op for Pi; it lets the projection learn which container is Pi's chat.
-    if (dispose) ctx.ui.setToolsExpanded(ctx.ui.getToolsExpanded());
   });
 
   pi.on('session_shutdown', stop);

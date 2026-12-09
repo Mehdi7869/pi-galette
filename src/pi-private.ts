@@ -14,6 +14,8 @@ export type Host = {
   theme: () => Pi.Theme;
   /** Pi's expand-tools state (Ctrl+O): ctx.ui.getToolsExpanded. */
   toolsExpanded: () => boolean;
+  /** Pi's expand-tools action: ctx.ui.setToolsExpanded, which calls InteractiveMode.setToolsExpanded. */
+  setToolsExpanded: (expanded: boolean) => void;
   notify: (message: string) => void;
 };
 
