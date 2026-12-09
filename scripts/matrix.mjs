@@ -1,14 +1,38 @@
-// Run the test suite against every Pi release from the floor to the latest.
+// Run the test suite against Pi's floor release and the three newest published releases.
+// The versions come from npm and are cached in .matrix/versions.json; offline runs use the cache.
 // Each release is installed once into .matrix/pi-<v> (exact versions, cached). The suite is copied,
 // not linked, next to a node_modules link: Node resolves imports from a file's real path.
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-const VERSIONS = ['1.6.0', '1.6.1', '1.7.0', '1.8.0'];
+const FLOOR = '1.6.0';
+const NEWEST = 3;
 const root = resolve(import.meta.dirname, '..');
 const cache = join(root, '.matrix');
 const only = process.argv.slice(2);
+
+const order = (a, b) => {
+  const [x, y] = [a, b].map(version => version.split('.').map(Number));
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+};
+
+function versions() {
+  const file = join(cache, 'versions.json');
+  const npm = spawnSync('npm', ['view', '@earendil-works/pi-coding-agent', 'versions', '--json'], { encoding: 'utf8', timeout: 60_000 });
+  let published;
+  try {
+    published = JSON.parse(npm.stdout);
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(file, JSON.stringify(published));
+  } catch {
+    if (!existsSync(file)) throw new Error('npm is unreachable and no versions are cached in .matrix/versions.json');
+    console.log('npm unreachable: using cached versions');
+    published = JSON.parse(readFileSync(file, 'utf8'));
+  }
+  const releases = published.filter(version => /^\d+\.\d+\.\d+$/.test(version) && order(version, FLOOR) >= 0).sort(order);
+  return [...new Set([FLOOR, ...releases.slice(-NEWEST)])];
+}
 
 function installed(dir, version) {
   const manifest = join(dir, 'node_modules/@earendil-works/pi-coding-agent/package.json');
@@ -35,7 +59,7 @@ function copy(version, dir) {
 }
 
 let failed = [];
-for (const version of only.length ? only : VERSIONS) {
+for (const version of only.length ? only : versions()) {
   const run = copy(version, install(version));
   console.log(`\n== Pi ${version}`);
   const result = spawnSync(process.execPath, ['--test', '--test-reporter=dot', 'test/*.test.ts'], {
