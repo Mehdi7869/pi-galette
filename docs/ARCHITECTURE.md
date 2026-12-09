@@ -104,7 +104,10 @@ chat.render (own property) ──▶ project: runs, rules, parts ──▶ Pi's 
 ```
 
 - **Call headers** (public): a pass-through `registerToolRenderer` wraps each
-  tool's `renderCall`. The component it returns draws through a `Header`
+  tool's `renderCall`, from the moment pi-galette loads. Pi builds a resumed,
+  forked or continued session's history before `session_start`, so the
+  wrapper never waits for it; while pi-galette isn't installed the delegate
+  draws the renderer's own bytes and changes nothing. The component it returns draws through a `Header`
   delegate that keeps the render context Pi passes (`isPartial`, `isError`,
   `durationMs`). Pi calls `renderCall` again whenever a tool's state changes.
   The one-line title is rendered once per change: it is cached until Pi calls
