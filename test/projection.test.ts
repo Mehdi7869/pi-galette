@@ -40,10 +40,31 @@ for (const build of builds) describe(build.name, () => {
     install(t);
     const mixed = says('I will look at uploads first.', true);
     const native = mixed.render(W);
+    const text = native.slice(native.findIndex(line => plain(line).includes('I will look')) - 1);
     const lines = chat(read('a.ts'), mixed, read('b.ts')).render(W);
-    const at = lines.indexOf(native[0]!);
-    assert.deepEqual(lines.slice(at, at + native.length), [...native]);
+    const at = lines.indexOf(text[0]!, lines.findIndex(line => plain(line).includes('∴')));
+    assert.deepEqual(lines.slice(at, at + text.length), [...text], 'the text lines are Pi\'s, byte for byte');
     assert.equal(rows(lines).filter(line => line.includes('▸')).length, 2);
+  });
+
+  test('thinking in a message with text is a ∴ row in the run before it; the text stays below', t => {
+    install(t);
+    const tool = read('a.ts');
+    const mixed = says('Uploads retry already.', true);
+    const native = [...mixed.render(W - 2)];
+    const transcript = chat(user('go'), tool, mixed);
+    const lines = rows(transcript.render(W));
+    const run = lines.findIndex(line => line.startsWith(' ▸ ✓ read a.ts'));
+    assert.match(lines[run + 1]!, /^   ∴ Thinking\.\.\.$/, 'the thinking joins the tool\'s run');
+    assert.ok(lines.findIndex(line => line.includes('Uploads retry already.')) > run + 1, 'the text follows, unfolded');
+    assert.equal(lines.filter(line => line.includes('Thinking...')).length, 1);
+    transcript.handleMouse(click(run));
+    const open = transcript.render(W);
+    const top = open.findIndex(line => plain(line).startsWith('╭─▾'));
+    const label = native.findIndex(line => plain(line).includes('Thinking...'));
+    const framed = open.slice(top + 1).map(line => line.slice(theme.fg('borderMuted', '│').length));
+    assert.ok(framed.some(line => line.startsWith(native[label]!)), 'the open run shows Pi\'s thinking bytes');
+    assert.ok(open.findIndex(line => plain(line).includes('Uploads retry already.')) > open.findIndex(line => plain(line).startsWith('╰')), 'the text stays after the run');
   });
 
   test('a tool-call-only assistant message does not split a run', t => {

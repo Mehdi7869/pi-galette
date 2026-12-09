@@ -14,7 +14,7 @@ type Theme = Pi.Theme;
 
 export type Host = {
   pi: Pick<typeof Pi, 'ToolExecutionComponent' | 'AssistantMessageComponent' | 'UserMessageComponent' | 'SkillInvocationMessageComponent' | 'InteractiveMode'>;
-  tui: Pick<typeof Tui, 'Container' | 'Spacer' | 'visibleWidth' | 'truncateToWidth' | 'stripTerminalSequences'>;
+  tui: Pick<typeof Tui, 'Container' | 'Spacer' | 'MouseRegion' | 'visibleWidth' | 'truncateToWidth' | 'stripTerminalSequences'>;
   theme: () => Theme;
   /** Pi's expand-tools state (Ctrl+O), read once at install. */
   toolsExpanded: () => boolean;
@@ -22,14 +22,7 @@ export type Host = {
 };
 
 // Private Pi 1.8.0 state read by the projection. The guard below pins the code that shapes it.
-type AssistantState = {
-  hideThinkingBlock: boolean;
-  contentContainer: Container;
-  lastMessage?: {
-    content: Array<{ type: string; text?: string }>;
-    stopReason?: string;
-  };
-};
+type AssistantState = { hideThinkingBlock: boolean; contentContainer: Container };
 
 // sha256 of the Pi 1.8.0 methods the projection depends on, in `dependencies()` order.
 export const KNOWN_SIGNATURES = new Set([
@@ -81,8 +74,8 @@ const ownerKey = Symbol.for('pi-galette/owner');
 /** Install the projection. Returns a dispose function, or undefined when Pi's shapes differ. */
 export function installProjection(host: Host): (() => void) | undefined {
   const { ToolExecutionComponent, AssistantMessageComponent, UserMessageComponent, SkillInvocationMessageComponent, InteractiveMode } = host.pi;
-  const { Container, Spacer, visibleWidth, truncateToWidth, stripTerminalSequences } = host.tui;
-  if ([InteractiveMode, ToolExecutionComponent, AssistantMessageComponent, UserMessageComponent, SkillInvocationMessageComponent, Container, Spacer, visibleWidth, truncateToWidth, stripTerminalSequences].some(value => typeof value !== 'function')) {
+  const { Container, Spacer, MouseRegion, visibleWidth, truncateToWidth, stripTerminalSequences } = host.tui;
+  if ([InteractiveMode, ToolExecutionComponent, AssistantMessageComponent, UserMessageComponent, SkillInvocationMessageComponent, Container, Spacer, MouseRegion, visibleWidth, truncateToWidth, stripTerminalSequences].some(value => typeof value !== 'function')) {
     host.notify('Pi exports differ from 1.8.0; Pi renders natively');
     return undefined;
   }
@@ -112,16 +105,17 @@ export function installProjection(host: Host): (() => void) | undefined {
   // Pi's main chat container, the only one projected. The extension makes a no-op
   // setToolsExpanded call at install so Pi's mode hands it over; it lives as long as this install.
   let chat: Container | undefined;
-  // Pi's own setToolsExpanded writes `toolOutputExpanded` (pinned by the guard), so reading it
-  // here can't throw around Pi's call. A disposed install left in another wrapper's chain only calls Pi.
+  // Pi's state before and after its own call, read through ctx.ui.getToolsExpanded. A disposed
+  // install left in another wrapper's chain only calls Pi: its ctx may be stale.
   function setToolsExpanded(this: ModeProto, value: boolean): void {
     if (!active) return originalSetToolsExpanded.call(this, value);
-    // pi-private: read:InteractiveMode.chatContainer, read:InteractiveMode.toolOutputExpanded
+    // pi-private: read:InteractiveMode.chatContainer
     chat = this.chatContainer;
-    const before = this.toolOutputExpanded;
+    const before = host.toolsExpanded();
     originalSetToolsExpanded.call(this, value);
-    if (!active || this.toolOutputExpanded === before) return;
-    expanded = this.toolOutputExpanded;
+    const after = host.toolsExpanded();
+    if (!active || after === before) return;
+    expanded = after;
     flipped = new WeakSet();
   }
   const runs = new WeakMap<Component, RunView>();
@@ -129,17 +123,94 @@ export function installProjection(host: Host): (() => void) | undefined {
 
   const isUser = (child: Component | undefined) => child instanceof UserMessageComponent || child instanceof SkillInvocationMessageComponent;
 
+  /**
+   * Pi's content blocks of an assistant message, in order, each with the spacer Pi draws before it:
+   * thinking runs Pi folds (a MouseRegion around the hidden-thinking label) and everything else.
+   * Undefined unless Pi folds thinking for this message.
+   */
+  function blocksOf(assistant: Component): Array<{ thinking: boolean; children: Component[] }> | undefined {
+    // pi-private: read:AssistantMessageComponent.hideThinkingBlock, read:AssistantMessageComponent.contentContainer
+    const state = assistant as unknown as AssistantState;
+    if (!state.hideThinkingBlock) return undefined;
+    const blocks: Array<{ thinking: boolean; children: Component[] }> = [];
+    let spacers: Component[] = [];
+    for (const child of state.contentContainer.children) {
+      if (child instanceof Spacer) spacers.push(child);
+      else blocks.push({ thinking: child instanceof MouseRegion, children: [...spacers, child] });
+      if (!(child instanceof Spacer)) spacers = [];
+    }
+    if (spacers.length) blocks.at(-1)?.children.push(...spacers);
+    return blocks;
+  }
+
   /** An assistant component that shows nothing but folded thinking. */
   function isThinkingStep(child: Component): boolean {
     if (!(child instanceof AssistantMessageComponent)) return false;
-    // pi-private: read:AssistantMessageComponent.hideThinkingBlock, read:AssistantMessageComponent.lastMessage
-    const state = child as unknown as AssistantState;
-    const message = state.lastMessage;
-    if (!state.hideThinkingBlock || !message) return false;
-    if (message.content.some(block => block.type === 'text' && block.text?.trim())) return false;
-    if (message.stopReason === 'length') return false;
-    const hasToolCalls = message.content.some(block => block.type === 'toolCall');
-    return hasToolCalls || (message.stopReason !== 'aborted' && message.stopReason !== 'error');
+    const blocks = blocksOf(child);
+    return !!blocks?.length && blocks.every(block => block.thinking);
+  }
+
+  /**
+   * One part of an assistant message that has both folded thinking and other content: a thinking
+   * run, which is a step, or the text around it, which stays visible. Its lines are a slice of
+   * Pi's own render of the whole message. Parts live as long as their message component.
+   */
+  class Part implements Component {
+    /** The chat's width this frame: a folded part reads its title at it, so Pi renders the message at one width. */
+    chatWidth = 80;
+    readonly message: Component;
+    readonly index: number;
+    readonly thinking: boolean;
+    constructor(message: Component, index: number, thinking: boolean) {
+      this.message = message;
+      this.index = index;
+      this.thinking = thinking;
+    }
+    private slice(width: number): { lines: string[]; start: number; height: number } {
+      const lines = this.message.render(width);
+      const range = layout(this.message, width)[this.index];
+      if (!range) return { lines: [], start: 0, height: lines.length };
+      return { lines: lines.slice(range.start, range.end), start: range.start, height: lines.length };
+    }
+    render(width: number): readonly string[] {
+      return this.slice(width).lines;
+    }
+    handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+      const { start, height } = this.slice(event.width);
+      return this.message.handleMouse?.({ ...event, y: event.y + start, height });
+    }
+    invalidate(): void {
+      this.message.invalidate();
+    }
+  }
+
+  /** The line ranges of a mixed message's parts: consecutive blocks of one kind form a part. */
+  function layout(message: Component, width: number): Array<{ thinking: boolean; start: number; end: number }> {
+    const ranges: Array<{ thinking: boolean; start: number; end: number }> = [];
+    let at = 0;
+    for (const block of blocksOf(message) ?? []) {
+      const height = block.children.reduce((sum, child) => sum + child.render(width).length, 0);
+      const last = ranges.at(-1);
+      if (last?.thinking === block.thinking) last.end += height;
+      else ranges.push({ thinking: block.thinking, start: at, end: at + height });
+      at += height;
+    }
+    if (at !== message.render(width).length) throw new Error('assistant message layout differs from its render');
+    return ranges;
+  }
+
+  const parts = new WeakMap<Component, Part[]>();
+  /** A mixed message's parts, kept per message so a run's open state survives Pi updating it. */
+  function partsOf(message: Component, width: number): Part[] | undefined {
+    if (!(message instanceof AssistantMessageComponent)) return undefined;
+    const blocks = blocksOf(message);
+    if (!blocks?.some(block => block.thinking) || blocks.every(block => block.thinking)) return undefined;
+    const ranges = layout(message, width);
+    let list = parts.get(message) ?? [];
+    list = ranges.map((range, i) => list[i]?.thinking === range.thinking ? list[i]! : new Part(message, i, range.thinking));
+    parts.set(message, list);
+    for (const part of list) part.chatWidth = width;
+    return list;
   }
 
   /** First line Pi draws with visible text, without the plain padding spaces around it. */
@@ -158,11 +229,6 @@ export function installProjection(host: Host): (() => void) | undefined {
     return header.oneLine(owner, host.theme().fg('toolTitle', 'x'), render);
   }
 
-  function thinkingTitle(assistant: Component, width: number): string {
-    // pi-private: read:AssistantMessageComponent.contentContainer
-    const region = (assistant as unknown as AssistantState).contentContainer.children.find(child => !(child instanceof Spacer));
-    return region ? firstLine(region.render(width)) : '';
-  }
 
   type Step = { status: 'done' | 'failed' | 'running' | 'thinking'; title: string; meta?: string };
   type Member = { lines: readonly string[]; header?: Header };
@@ -178,7 +244,7 @@ export function installProjection(host: Host): (() => void) | undefined {
   }
 
   function stepOf(child: Component, member: Member, width: number): Step {
-    if (child instanceof AssistantMessageComponent) return { status: 'thinking', title: thinkingTitle(child, width) };
+    if (!(child instanceof ToolExecutionComponent)) return { status: 'thinking', title: firstLine(member.lines) };
     const { lines, header } = member;
     // Failure first: Pi's own row shows it, e.g. a nested Codemode call it draws as a red ✗, even while running.
     const drawnFailed = lines.some(line => line.includes(host.theme().fg('error', '✗')));
@@ -219,11 +285,13 @@ export function installProjection(host: Host): (() => void) | undefined {
     render(width: number): readonly string[] {
       const theme = host.theme();
       const innerWidth = Math.max(1, width - 2);
+      const open = this.isOpen();
       const steps = this.members.flatMap(member => {
-        const captured = capture(member, innerWidth);
+        // A folded part reads its title at the chat's width, where Pi renders the rest of its message.
+        const captured = capture(member, !open && member instanceof Part ? member.chatWidth : innerWidth);
         return captured.lines.length > 0 ? [stepOf(member, captured, innerWidth)] : [];
       });
-      if (this.isOpen()) {
+      if (open) {
         this.setOpen(true);
         this.inner.children = this.members;
         const lines = originalRender.call(this.inner, innerWidth);
@@ -316,18 +384,20 @@ export function installProjection(host: Host): (() => void) | undefined {
       pending = [];
       hasStep = false;
     };
-    for (const child of source) {
-      const step = child instanceof ToolExecutionComponent || isThinkingStep(child);
+    let previous: Component | undefined;
+    for (const child of source.flatMap(child => partsOf(child, width) ?? [child])) {
+      const part = child instanceof Part;
+      const step = child instanceof ToolExecutionComponent || isThinkingStep(child) || (part && child.thinking);
       // Components that draw nothing never end a run, e.g. a tool-call-only assistant message.
-      const empty = !step && (child instanceof AssistantMessageComponent) && child.render(innerWidth).length === 0;
+      const empty = !step && (child instanceof AssistantMessageComponent) && child.render(width).length === 0;
       if (step || empty) {
         pending.push(child);
-        if (step && child.render(innerWidth).length > 0) hasStep = true;
+        previous = child;
+        if (step && child.render(part ? width : innerWidth).length > 0) hasStep = true;
         continue;
       }
       flush();
       if (isUser(child)) {
-        const previous = [...projected].reverse().find(item => !(item instanceof Spacer));
         const afterSkill = child instanceof UserMessageComponent && previous instanceof SkillInvocationMessageComponent;
         if (seenUser && !afterSkill) {
           const at = projected.at(-1) instanceof Spacer ? projected.length - 1 : projected.length;
@@ -336,6 +406,7 @@ export function installProjection(host: Host): (() => void) | undefined {
         seenUser = true;
       }
       projected.push(child);
+      if (!(child instanceof Spacer)) previous = child;
     }
     flush();
     return projected;
