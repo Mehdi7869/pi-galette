@@ -74,7 +74,9 @@ One click target, one line per step:
   visible text, rendered on one line (at most 512 columns), with its colors.
   Pi's `truncateToWidth` cuts it at the row with an ellipsis. A tool that
   draws its own box (`edit`) keeps its text colors but not the box's
-  background fill.
+  background fill. When an extension loaded before pi-galette wraps the
+  header through `next()` and changes its first line, the title is that line
+  as Pi draws it in the row's width, decoration included.
 - **Meta:** the duration Pi reports, or `failed`, right-aligned. When the row
   is narrow, the title is cut, then dropped, before the meta is cut.
 - **Zone markers:** Pi's shell-integration marks (OSC 133) on the lines a row
