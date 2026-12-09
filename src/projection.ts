@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type * as Pi from '@earendil-works/pi-coding-agent';
 import type * as Tui from '@earendil-works/pi-tui';
 import type { Component, Container, TuiMouseEvent, TuiMouseEventResult } from '@earendil-works/pi-tui';
@@ -21,53 +20,9 @@ export type Host = {
   notify: (message: string) => void;
 };
 
-// Private Pi 1.8.0 state read by the projection. The guard below pins the code that shapes it.
+// Private Pi state read by the projection. shapeMismatch checks it before install.
+type ModeProto = { setToolsExpanded(expanded: boolean): void; chatContainer: Container };
 type AssistantState = { hideThinkingBlock: boolean; contentContainer: Container };
-
-// sha256 of the Pi 1.8.0 methods the projection depends on, in `dependencies()` order.
-export const KNOWN_SIGNATURES = new Set([
-  [
-    'f7a85113ad48084d674354c5b23375cb6f268a1359aac5e095aa67985e3d5868',
-    '8c793e064910757b385d3d5b2251ea8b2cc9652917e2d2fc862ed121849a4432',
-    '70ff16e7e5985b4f0e7f7481e082430bd09e491f3aff90d194236c21a8ecc649',
-    '8574673e7c3420175838e00bffa63865073722d0310153850a47c2d007ebc920',
-    '569f936dbb06a10f27cc4f8ca79a20e1f02d35cfc1af3ef46575d8324654797a',
-    '459e35194d5d6a0c57f2014f286adf578e3c846b63472bf3b2f394c89d8817fb',
-    'e8f44ff247c4643aac2b92c0c75cec5d95eaec7593925821bedd28a527511525',
-  ].join(':'), // Pi 1.8.0 (dist)
-  [
-    '74e886d040f347cec37d163695cfb7d087c1e8bc3a5a36f2246b9191f66bb83f',
-    '2240e3f3a011a1c033596bfbbae78a0ef08aa6579e6071cf84778a85078858c3',
-    '305da4605e07f97454530fd8eafdd22544e60cee63f2f94ba4fa64528823ea3f',
-    '6e6127c6fbe81dc818a1858dec595a761df5544a6fa80723b7120a96ed1ac578',
-    'c3e31d850eea73c065af849aa09137013b94437d66cc4ac85e687063379199e4',
-    '1360563a5ebd3ce35aa4c13b83ede21eb80b8ce0bde448e31e22c55824223a2c',
-    '90657218f5fe0c5f73c81b5925d3f5690b4084dcb25439614b71ae822a8db6ed',
-  ].join(':'), // Pi 1.8.0 (bundled CLI)
-]);
-
-type ModeProto = { setToolsExpanded(expanded: boolean): void; toolOutputExpanded: boolean; chatContainer: Container };
-
-function dependencies(host: Host): unknown[] {
-  const { ToolExecutionComponent, AssistantMessageComponent, InteractiveMode } = host.pi;
-  return [
-    host.tui.Container.prototype.render,
-    host.tui.Container.prototype.handleMouse,
-    ToolExecutionComponent.prototype.render,
-    // pi-private: read:method-source-hashes
-    (ToolExecutionComponent.prototype as unknown as { updateDisplay: unknown }).updateDisplay,
-    AssistantMessageComponent.prototype.render,
-    AssistantMessageComponent.prototype.updateContent,
-    // pi-private: read:method-source-hashes
-    (InteractiveMode?.prototype as unknown as ModeProto | undefined)?.setToolsExpanded,
-  ];
-}
-
-export function signature(host: Host): string | undefined {
-  const methods = dependencies(host);
-  if (methods.some(method => typeof method !== 'function')) return undefined;
-  return methods.map(method => createHash('sha256').update(Function.prototype.toString.call(method)).digest('hex')).join(':');
-}
 
 const ownerKey = Symbol.for('pi-galette/owner');
 
@@ -106,9 +61,9 @@ export function installProjection(host: Host): (() => void) | undefined {
   const modeProto = InteractiveMode.prototype as unknown as ModeProto;
   // pi-private: patch:InteractiveMode.setToolsExpanded
   const modeDescriptor = Object.getOwnPropertyDescriptor(modeProto, 'setToolsExpanded');
-  const sig = signature(host);
-  if (proto[ownerKey] || !descriptor?.writable || shapeMismatch(host) || !sig || !KNOWN_SIGNATURES.has(sig)) {
-    host.notify(proto[ownerKey] ? 'another copy is already active' : 'Pi internals differ from 1.8.0; Pi renders natively');
+  const mismatch = shapeMismatch(host);
+  if (proto[ownerKey] || !descriptor?.writable || mismatch) {
+    host.notify(proto[ownerKey] ? 'another copy is already active' : `Pi's ${mismatch ?? 'Container.render'} differs; Pi renders natively`);
     return undefined;
   }
 

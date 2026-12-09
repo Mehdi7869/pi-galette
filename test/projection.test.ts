@@ -396,31 +396,6 @@ for (const build of builds) describe(build.name, () => {
     }
   });
 
-  test('the guard steps aside when Pi\'s shapes differ', () => {
-    class Changed extends Pi.AssistantMessageComponent {
-      override updateContent(message: never, streaming?: boolean) {
-        return super.updateContent(message, streaming);
-      }
-    }
-    const transcript = chat(user('go'), thinking(), read('a.ts'), says('ok'));
-    const native = [...transcript.render(W)];
-    const original = Tui.Container.prototype.render;
-    const setToolsExpanded = Object.getOwnPropertyDescriptor(Pi.InteractiveMode.prototype, 'setToolsExpanded');
-    const h = host({ pi: { ...Pi, AssistantMessageComponent: Changed } });
-    assert.equal(installProjection(h), undefined);
-    assert.equal(Tui.Container.prototype.render, original, 'nothing installed');
-    assert.deepEqual(Object.getOwnPropertyDescriptor(Pi.InteractiveMode.prototype, 'setToolsExpanded'), setToolsExpanded, 'nothing installed');
-    assert.deepEqual([...transcript.render(W)], native);
-    assert.deepEqual(h.notices, ['Pi internals differ from 1.8.0; Pi renders natively']);
-
-    class ChangedMode extends Pi.InteractiveMode {}
-    (ChangedMode.prototype as unknown as { setToolsExpanded(expanded: boolean): void }).setToolsExpanded = function (this: never, expanded: boolean) {
-      setToolsExpanded!.value.call(this, expanded);
-    };
-    assert.equal(installProjection(host({ pi: { ...Pi, InteractiveMode: ChangedMode } })), undefined, 'a changed setToolsExpanded trips the guard');
-    assert.equal(Tui.Container.prototype.render, original, 'neither patch installs');
-  });
-
   test('the guard steps aside when a private member Pi uses is renamed or missing', () => {
     class Renamed extends Pi.AssistantMessageComponent {
       constructor(...args: ConstructorParameters<typeof Pi.AssistantMessageComponent>) {
@@ -435,12 +410,15 @@ for (const build of builds) describe(build.name, () => {
     const transcript = chat(user('go'), thinking(), read('a.ts'), says('ok'));
     const native = [...transcript.render(W)];
     const render = Tui.Container.prototype.render;
-    for (const pi of [{ ...Pi, AssistantMessageComponent: Renamed }, { ...Pi, InteractiveMode: NoExpand }]) {
+    const setToolsExpanded = Object.getOwnPropertyDescriptor(Pi.InteractiveMode.prototype, 'setToolsExpanded')!.value;
+    const renamed = { ...Pi, AssistantMessageComponent: Renamed };
+    for (const pi of [renamed, { ...Pi, InteractiveMode: NoExpand }]) {
       const h = host({ pi: pi as never });
       assert.equal(installProjection(h), undefined);
       assert.equal(Tui.Container.prototype.render, render, 'nothing installed');
       assert.deepEqual([...transcript.render(W)], native);
-      assert.equal(h.notices.length, 1);
+      assert.equal(Object.getOwnPropertyDescriptor(Pi.InteractiveMode.prototype, 'setToolsExpanded')!.value, setToolsExpanded, 'nothing installed');
+      assert.deepEqual(h.notices, [`Pi's ${pi === renamed ? 'AssistantMessageComponent.contentContainer' : 'InteractiveMode.setToolsExpanded'} differs; Pi renders natively`]);
     }
   });
 
