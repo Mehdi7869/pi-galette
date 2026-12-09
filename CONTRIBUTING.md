@@ -26,7 +26,7 @@ Before opening a pull request, run the checks:
 ```sh
 npm run check           # types, tests on both Pi builds, and unit size (lizard via uvx)
 npm run check:matrix    # the tests on Pi 1.6.0 and the three newest releases
-npm run check:private   # private Pi uses match private-allowlist.json, which only shrinks
+npm run check:private   # private Pi uses: only in src/pi-private.ts, listed in private-allowlist.json, which only shrinks
 ```
 
 `node scripts/perf.ts` reports render cost against native Pi; it never fails.

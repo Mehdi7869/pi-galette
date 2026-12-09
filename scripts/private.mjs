@@ -1,44 +1,202 @@
 // check:private: the private Pi members pi-galette reads and the methods it patches.
 // Every use carries a `pi-private: <id>` tag on its line or the line above, every id is in
 // private-allowlist.json, and the allowlist never gains an entry it didn't have when it was added.
-// Casts and patches are uses too: an untagged one fails. Once src/pi-private.ts exists, it is the
-// only file allowed to have any.
+// src/pi-private.ts is the only file allowed any. Outside it, the TypeScript checker finds every
+// way to reach a private member or patch Pi's objects:
+// - a read, bracket read, destructuring or `in` test that resolves to a private or protected member;
+// - a type assertion (`as T`, `<T>x`, `as unknown as T`, `as any`; only `as const` is allowed),
+//   `any`, or a `@ts-ignore`/`@ts-expect-error`/`@ts-nocheck` comment;
+// - a value given a type that has members its own type lacks (`const o: object = x;
+//   const y: { field?: T } = o`), the cast-free way to rename a private member;
+// - Reflect, and Object's property reflection (getOwnPropertyDescriptor, defineProperty, keys, ...);
+// - an assignment or delete on a `prototype`, or an assignment to a method (a patch).
+// `node scripts/private.mjs --src DIR...` checks other copies of src (the mutant test does).
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
+import ts from 'typescript';
 
 const root = resolve(import.meta.dirname, '..');
 const LIST = 'private-allowlist.json';
+const SEAM = 'pi-private.ts';
 const SUSPECT = [/\bas unknown as\b/, /\bas any\b/, /:\s*any\b/, /\.prototype\.\w+\s*=[^=]/, /\bdefineProperty\(/, /\bgetOwnPropertyDescriptor\(/];
 const TAG = /pi-private: ([\w.:-]+(?:, [\w.:-]+)*)/g;
+const REFLECTION = new Set(['getOwnPropertyDescriptor', 'getOwnPropertyDescriptors', 'getOwnPropertyNames', 'getOwnPropertySymbols', 'defineProperty', 'defineProperties', 'keys', 'values', 'entries', 'assign', 'getPrototypeOf', 'setPrototypeOf', 'fromEntries']);
 
-const files = readdirSync(join(root, 'src'), { recursive: true }).filter(name => String(name).endsWith('.ts')).map(name => join(root, 'src', String(name)));
-const seam = join(root, 'src/pi-private.ts');
+const args = process.argv.slice(2);
+const dirs = args[0] === '--src' ? args.slice(1).map(dir => resolve(dir)) : [join(root, 'src')];
 const list = JSON.parse(readFileSync(join(root, LIST), 'utf8'));
 const ids = new Set(list.map(entry => entry.id));
 const problems = [];
-const used = new Set();
 
-for (const file of files) {
+const sources = dir => readdirSync(dir, { recursive: true }).filter(name => String(name).endsWith('.ts')).map(name => join(dir, String(name)));
+const config = ts.parseJsonConfigFileContent(ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile).config, ts.sys, root);
+const program = ts.createProgram(dirs.flatMap(sources), config.options);
+const checker = program.getTypeChecker();
+
+/** Tags: every id listed, none outside the seam, and the seam's casts and patches tagged. */
+function tags(file, used) {
   const name = relative(root, file);
+  const seam = basename(file) === SEAM;
   const lines = readFileSync(file, 'utf8').split('\n');
   lines.forEach((line, i) => {
     for (const id of [...line.matchAll(TAG)].flatMap(match => match[1].split(', '))) {
       used.add(id);
       if (!ids.has(id)) problems.push(`${name}:${i + 1}: "${id}" is not in ${LIST}`);
-      if (existsSync(seam) && file !== seam) problems.push(`${name}:${i + 1}: private use outside src/pi-private.ts`);
+      if (!seam) problems.push(`${name}:${i + 1}: private use outside src/${SEAM}`);
     }
-    if (!SUSPECT.some(pattern => pattern.test(line))) return;
+    if (!seam || !SUSPECT.some(pattern => pattern.test(line))) return;
     const tagged = TAG.test(line) || TAG.test(lines[i - 1] ?? '');
     TAG.lastIndex = 0;
-    if (existsSync(seam) && file !== seam) problems.push(`${name}:${i + 1}: cast or patch outside src/pi-private.ts: ${line.trim()}`);
-    else if (!tagged) problems.push(`${name}:${i + 1}: untagged cast or patch: ${line.trim()}`);
+    if (!tagged) problems.push(`${name}:${i + 1}: untagged cast or patch: ${line.trim()}`);
   });
 }
-for (const id of ids) if (!used.has(id)) problems.push(`${LIST}: "${id}" is no longer used; remove it`);
+
+const ours = declaration => !declaration.getSourceFile().isDeclarationFile;
+/** A private or protected member Pi declares (pi-galette's own are its business). */
+const hidden = symbol => {
+  const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+  if (!declaration || ours(declaration)) return false;
+  if (declaration.name && ts.isPrivateIdentifier(declaration.name)) return true;
+  return (ts.getCombinedModifierFlags(declaration) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) !== 0;
+};
+const isMethod = symbol => !!symbol && (symbol.flags & ts.SymbolFlags.Method) !== 0;
+const keyOf = node => {
+  const type = checker.getTypeAtLocation(node);
+  return type.isStringLiteral() ? type.value : undefined;
+};
+const propertyOf = (type, name) => (name === undefined ? undefined : checker.getPropertyOfType(checker.getApparentType(checker.getNonNullableType(type)), name));
+const named = (node, name) => ts.isIdentifier(node) && node.text === name && !checker.getSymbolAtLocation(node)?.declarations?.some(d => !d.getSourceFile().isDeclarationFile);
+
+/** The member a property access, element access or binding element reads. */
+function member(node) {
+  if (ts.isPropertyAccessExpression(node)) return checker.getSymbolAtLocation(node.name) ?? propertyOf(checker.getTypeAtLocation(node.expression), node.name.text);
+  if (ts.isElementAccessExpression(node)) return checker.getSymbolAtLocation(node) ?? propertyOf(checker.getTypeAtLocation(node.expression), keyOf(node.argumentExpression));
+  if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+    const key = node.propertyName ? (ts.isComputedPropertyName(node.propertyName) ? keyOf(node.propertyName.expression) : node.propertyName.text) : node.name.text;
+    return propertyOf(checker.getTypeAtLocation(node.parent), key);
+  }
+  return undefined;
+}
+
+/**
+ * Members a type declared here promises that the value's own type doesn't have: the cast-free way
+ * to give a private member a new name. Pi's own optional members (Component.handleInput) are fine.
+ */
+function gained(source, target) {
+  if (!source || !target || source === target) return [];
+  if (source.flags & (ts.TypeFlags.Any | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike)) return [];
+  const from = checker.getApparentType(checker.getNonNullableType(source));
+  const to = checker.getNonNullableType(target);
+  const extra = type => checker.getPropertiesOfType(type)
+    .filter(p => !p.name.startsWith('__@') && p.declarations?.some(ours))
+    .filter(p => { const own = checker.getPropertyOfType(from, p.name); return !own || hidden(own); })
+    .map(p => p.name);
+  // A union target: the value fits one of its object types without gaining a member, or it gains.
+  const options = (to.isUnion() ? to.types : [to]).filter(type => type.flags & ts.TypeFlags.Object).map(extra);
+  return options.length && options.every(names => names.length) ? options[0] : [];
+}
+
+const fresh = expression => {
+  const inner = ts.skipOuterExpressions(expression);
+  return ts.isObjectLiteralExpression(inner) || (ts.isConditionalExpression(inner) && fresh(inner.whenTrue) && fresh(inner.whenFalse));
+};
+const own = expression => checker.getTypeAtLocation(expression);
+
+/** Each kind of site that gives a value a type: [where, the type it is given, its own type]. */
+const SITES = [
+  node => ts.isVariableDeclaration(node) && node.type && node.initializer ? [[node.initializer, checker.getTypeFromTypeNode(node.type), own(node.initializer)]] : [],
+  node => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken ? [[node.right, own(node.left), own(node.right)]] : [],
+  node => {
+    if (!(ts.isCallExpression(node) || ts.isNewExpression(node)) || !node.arguments) return [];
+    const parameters = checker.getResolvedSignature(node)?.parameters ?? [];
+    return node.arguments.flatMap((arg, i) => parameters[i] && !ts.isSpreadElement(arg) ? [[arg, checker.getTypeOfSymbolAtLocation(parameters[i], arg), own(arg)]] : []);
+  },
+  node => {
+    const fn = ts.isReturnStatement(node) && node.expression ? ts.findAncestor(node, ts.isFunctionLike) : undefined;
+    const signature = fn?.type && checker.getSignatureFromDeclaration(fn);
+    return signature ? [[node.expression, checker.getReturnTypeOfSignature(signature), own(node.expression)]] : [];
+  },
+  // A callback's annotated parameter, against what its caller passes.
+  node => {
+    if (!ts.isParameter(node) || !node.type || !(ts.isArrowFunction(node.parent) || ts.isFunctionExpression(node.parent))) return [];
+    const passed = checker.getContextualType(node.parent)?.getCallSignatures()[0]?.parameters[node.parent.parameters.indexOf(node)];
+    return passed ? [[node, checker.getTypeFromTypeNode(node.type), checker.getTypeOfSymbolAtLocation(passed, node)]] : [];
+  },
+];
+
+/** A patch: an assignment or delete on a prototype, or an assignment to a method. */
+function patch(node) {
+  const target = ts.isDeleteExpression(node) ? node.expression : ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind) ? node.left : undefined;
+  if (!target || !(ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target))) return undefined;
+  return /\bprototype\b/.test(target.expression.getText()) || isMethod(member(target)) ? `patch: ${target.getText()}` : undefined;
+}
+
+/** Reflect, or Object's property reflection, used or taken apart. */
+function reflection(node) {
+  if (ts.isIdentifier(node) && named(node, 'Reflect')) return 'Reflect';
+  if (ts.isPropertyAccessExpression(node) && named(node.expression, 'Object') && REFLECTION.has(node.name.text)) return `Object.${node.name.text}`;
+  if (ts.isElementAccessExpression(node) && named(node.expression, 'Object')) return 'Object[...]';
+  const declaration = ts.isBindingElement(node) ? node.parent.parent : undefined;
+  return declaration && ts.isVariableDeclaration(declaration) && declaration.initializer && named(declaration.initializer, 'Object') ? 'Object reflection' : undefined;
+}
+
+/** A read, bracket read, destructuring or `in` test of a private Pi member. */
+function privateRead(node) {
+  if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isBindingElement(node)) {
+    const symbol = member(node);
+    return hidden(symbol) ? `private member ${symbol.name}` : undefined;
+  }
+  if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.InKeyword) return undefined;
+  return hidden(propertyOf(own(node.right), keyOf(node.left))) ? `private member ${keyOf(node.left)}` : undefined;
+}
+
+/** A type assertion (only `as const` is allowed) or `any`. */
+function escape(node) {
+  if ((ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) && !ts.isConstTypeReference(node.type)) return `type assertion: ${node.getText()}`;
+  return node.kind === ts.SyntaxKind.AnyKeyword ? 'any' : undefined;
+}
+
+/** A value given a type with members its own type lacks. Fresh object literals are checked by tsc. */
+function renamed(node) {
+  for (const [at, to, from] of SITES.flatMap(site => site(node))) {
+    const extra = ts.isParameter(at) || !fresh(at) ? gained(from, to) : [];
+    if (extra.length) return `type gains ${extra.join(', ')}: ${at.getText().split('\n')[0]}`;
+  }
+  return undefined;
+}
+
+/** What a node outside the seam does that only the seam may do, or undefined. */
+const offence = node => escape(node) ?? privateRead(node) ?? reflection(node) ?? patch(node) ?? renamed(node);
+
+function scan(file) {
+  const source = program.getSourceFile(file);
+  const name = relative(root, file);
+  const report = (node, what) => problems.push(`${name}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}: ${what} outside src/${SEAM}`);
+  for (const match of source.text.matchAll(/@ts-(ignore|expect-error|nocheck)/g)) {
+    problems.push(`${name}:${source.getLineAndCharacterOfPosition(match.index).line + 1}: @ts-${match[1]} outside src/${SEAM}`);
+  }
+  const visit = node => {
+    const what = offence(node);
+    if (what) report(node, what);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+}
+
+for (const dir of dirs) {
+  const used = new Set();
+  const files = sources(dir);
+  for (const file of files) {
+    tags(file, used);
+    if (basename(file) !== SEAM) scan(file);
+  }
+  if (!existsSync(join(dir, SEAM))) problems.push(`${relative(root, dir)}: src/${SEAM} is missing`);
+  for (const id of ids) if (!used.has(id)) problems.push(`${relative(root, dir)}: "${id}" is no longer used; remove it from ${LIST}`);
+}
 
 // The allowlist only shrinks: compare with the version that added it.
-const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+const git = (...command) => execFileSync('git', command, { cwd: root, encoding: 'utf8' }).trim();
 const added = git('log', '--diff-filter=A', '--format=%H', '--', LIST).split('\n').filter(Boolean).at(-1);
 if (added) {
   const start = new Set(JSON.parse(git('show', `${added}:${LIST}`)).map(entry => entry.id));

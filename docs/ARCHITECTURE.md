@@ -128,7 +128,14 @@ chat.render (own property) ──▶ project: runs, rules, parts ──▶ Pi's 
 
 Each private use is listed in `private-allowlist.json`. `npm run
 check:private` fails if a use isn't listed or tagged, if one appears outside
-`src/pi-private.ts`, or if the list gains an entry.
+`src/pi-private.ts`, or if the list gains an entry. Outside that file it reads
+the code with the TypeScript checker, so it finds a use in any form: a dot or
+bracket read, destructuring or `in` test of a member Pi declares private or
+protected; any type assertion but `as const`, `any`, and `@ts-ignore`; a value
+given a type with members its own type lacks (`object`, then `{ field?: T }`);
+`Reflect` and `Object`'s property reflection; and assignments to methods or
+prototypes. `test/private.test.ts` adds each form to a copy of `src` and
+expects the check to fail.
 
 | Module | Job |
 |---|---|
