@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
@@ -76,4 +76,21 @@ test('check:private fails on every form of private use outside src/pi-private.ts
     else assert.ok(hits.some(line => line.startsWith(`.mutants/${i}/src/mutant.ts:`)), `${name}: not caught\n${run.stderr}`);
   });
   assert.equal(run.status, 1);
+});
+
+// The allowlist only shrinks: an entry main's allowlist lacks fails, even one an earlier allowlist had.
+test('check:private fails when the allowlist regains a removed entry', { skip: !!process.env.PI_GALETTE_MATRIX && 'in check:matrix' }, t => {
+  const dir = join(root, '.mutants-list');
+  rmSync(dir, { recursive: true, force: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const src = join(dir, 'src');
+  mkdirSync(src, { recursive: true });
+  cpSync(join(root, 'src'), src, { recursive: true });
+  const id = 'read:ToolExecutionComponent.isPartial';
+  appendFileSync(join(src, 'pi-private.ts'), `\nexport function partial(c: unknown): unknown {\n  // pi-private: ${id}\n  return (c as { isPartial?: unknown }).isPartial;\n}\n`);
+  const list = JSON.parse(readFileSync(join(root, 'private-allowlist.json'), 'utf8'));
+  writeFileSync(join(dir, 'allowlist.json'), JSON.stringify([...list, { id, kind: 'read', what: 'a removed read, back' }]));
+  const run = spawnSync(process.execPath, [join(root, 'scripts/private.mjs'), '--list', join(dir, 'allowlist.json'), '--src', src], { encoding: 'utf8' });
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stderr, new RegExp(`"${id}" is not in main's allowlist`));
 });

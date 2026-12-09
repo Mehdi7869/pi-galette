@@ -1,6 +1,7 @@
 // check:private: the private Pi members pi-galette reads and the methods it patches.
 // Every use carries a `pi-private: <id>` tag on its line or the line above, every id is in
-// private-allowlist.json, and the allowlist never gains an entry it didn't have when it was added.
+// private-allowlist.json, and the allowlist never gains an entry main's doesn't have (the baseline is
+// the merge base with main, or the previous commit on main itself).
 // src/pi-private.ts is the only file allowed any. Outside it, the TypeScript checker finds every
 // way to reach a private member or patch Pi's objects:
 // - a read, bracket read or destructuring that resolves to a private or protected member;
@@ -14,7 +15,8 @@
 //   const y: { field?: T } = o`), the cast-free way to rename a private member;
 // - Reflect, and Object's property reflection (getOwnPropertyDescriptor, defineProperty, keys, ...);
 // - an assignment or delete on a `prototype`, or an assignment to a method (a patch).
-// `node scripts/private.mjs --src DIR...` checks other copies of src (the mutant test does).
+// `node scripts/private.mjs [--list FILE] [--src DIR...]` checks another allowlist or other copies of
+// src (the mutant test does).
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
@@ -28,8 +30,9 @@ const TAG = /pi-private: ([\w.:-]+(?:, [\w.:-]+)*)/g;
 const REFLECTION = new Set(['getOwnPropertyDescriptor', 'getOwnPropertyDescriptors', 'getOwnPropertyNames', 'getOwnPropertySymbols', 'defineProperty', 'defineProperties', 'keys', 'values', 'entries', 'assign', 'hasOwn', 'getPrototypeOf', 'setPrototypeOf', 'fromEntries']);
 
 const args = process.argv.slice(2);
+const listAt = args[0] === '--list' ? args.splice(0, 2)[1] : join(root, LIST);
 const dirs = args[0] === '--src' ? args.slice(1).map(dir => resolve(dir)) : [join(root, 'src')];
-const list = JSON.parse(readFileSync(join(root, LIST), 'utf8'));
+const list = JSON.parse(readFileSync(listAt, 'utf8'));
 const ids = new Set(list.map(entry => entry.id));
 const problems = [];
 
@@ -226,12 +229,17 @@ for (const dir of dirs) {
   for (const id of ids) if (!used.has(id)) problems.push(`${relative(root, dir)}: "${id}" is no longer used; remove it from ${LIST}`);
 }
 
-// The allowlist only shrinks: compare with the version that added it.
-const git = (...command) => execFileSync('git', command, { cwd: root, encoding: 'utf8' }).trim();
-const added = git('log', '--diff-filter=A', '--format=%H', '--', LIST).split('\n').filter(Boolean).at(-1);
-if (added) {
-  const start = new Set(JSON.parse(git('show', `${added}:${LIST}`)).map(entry => entry.id));
-  for (const id of ids) if (!start.has(id)) problems.push(`${LIST}: "${id}" is new since ${added.slice(0, 7)}; the allowlist only shrinks`);
+// The allowlist only shrinks: compare with main's, at the merge base (the previous commit on main).
+const git = (...command) => execFileSync('git', command, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const tryGit = (...command) => { try { return git(...command); } catch { return undefined; } };
+const head = git('rev-parse', 'HEAD');
+const base = ['main', 'origin/main'].map(ref => tryGit('merge-base', 'HEAD', ref)).find(Boolean);
+const baseline = base === head ? tryGit('rev-parse', `${head}~1`) : base;
+if (!baseline) problems.push(`${LIST}: no main branch to compare with; the allowlist only shrinks`);
+else {
+  const before = tryGit('show', `${baseline}:${LIST}`);
+  const start = new Set(before === undefined ? [] : JSON.parse(before).map(entry => entry.id));
+  for (const id of ids) if (!start.has(id)) problems.push(`${LIST}: "${id}" is not in main's allowlist (${baseline.slice(0, 7)}); the allowlist only shrinks`);
 }
 
 if (problems.length) {

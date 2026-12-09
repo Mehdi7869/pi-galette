@@ -130,8 +130,10 @@ chat.render (own property) ──▶ project: runs, rules, parts ──▶ Pi's 
 
 Each private use is listed in `private-allowlist.json`. `npm run
 check:private` fails if a use isn't listed or tagged, if one appears outside
-`src/pi-private.ts`, or if the list gains an entry. Outside that file it reads
-the code with the TypeScript checker and fails on:
+`src/pi-private.ts`, or if the list has an entry main's list lacks (the
+baseline is the merge base with main, or the previous commit on main), so a
+removed use can't come back. Outside that file it reads the code with the
+TypeScript checker and fails on:
 
 - a dot or bracket read, or destructuring, of a member Pi declares private or
   protected;

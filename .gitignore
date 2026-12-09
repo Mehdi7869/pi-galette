@@ -5,3 +5,4 @@ dist/
 node_modules
 .mutants/
 .mutants-chat/
+.mutants-list/
