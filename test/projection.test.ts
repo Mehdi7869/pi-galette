@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import type { Container } from '@earendil-works/pi-tui';
+import type { Component, Container } from '@earendil-works/pi-tui';
 import { installProjection } from '../src/install.ts';
-import { HEADER_LINE_WIDTH, renderCapturing } from '../src/project.ts';
+import { HEADER_LINE_WIDTH, renderCapturing, wrapRenderers } from '../src/project.ts';
 import { formatDuration } from '../src/view.ts';
 import { builds, click, fixtures, theme } from './fixtures.ts';
 
@@ -158,6 +158,38 @@ for (const build of builds) describe(build.name, () => {
       assert.doesNotMatch(row, /\x1b\[(48;|49m)/, 'no box fill');
     });
     assert.match(plain(lines[3]!), /^   ✗ edit src\/c\.ts +failed$/);
+  });
+
+  test('a header another extension decorates through next() folds to what Pi draws, state from Pi', t => {
+    // Pi's resolver chain: resolvers in load order, the first outermost. This one loads before galette.
+    type Renderers = { renderCall?: (args: unknown, theme: unknown, context: { lastComponent?: unknown }) => Component; renderShell?: string };
+    const badge = (base: Renderers): Renderers => ({ ...base, renderCall: (args, t, context) => {
+      const last = context.lastComponent as { inner?: Component } | undefined;
+      const inner = base.renderCall!(args, t, { ...context, lastComponent: last?.inner });
+      return { inner, render: (width: number) => {
+        const lines = [...inner.render(width)];
+        const at = lines.findIndex(line => plain(line).trim() !== '');
+        if (at >= 0) lines[at] = theme.fg('warning', '[sandbox] ') + lines[at];
+        return lines;
+      }, invalidate: () => inner.invalidate() } as Component;
+    } });
+    const make = (name: string, args: Record<string, unknown>, definition: unknown, done: boolean) => {
+      const component = new Pi.ToolExecutionComponent(name, `${name}-${Math.random()}`, args, {}, badge(wrapRenderers(definition as never) as unknown as Renderers) as never, { requestRender() {} } as never, '/w');
+      component.markExecutionStarted();
+      component.setArgsComplete();
+      if (done) component.updateResult({ content: [{ type: 'text', text: 'ok' }], isError: false, durationMs: 100 } as never);
+      return component;
+    };
+    const steps = [make('bash', { command: 'ls' }, Pi.createBashToolDefinition('/w'), true), make('edit', { path: 'a.ts', edits: [{ oldText: 'a', newText: 'b' }] }, Pi.createEditToolDefinition('/w'), false)];
+    const headers = steps.map(step => nativeHeader(step, W));
+    assert.equal(plain(headers[0]!), '[sandbox] $ ls', 'Pi draws the decoration');
+    assert.match(plain(headers[1]!), /^\[sandbox\] +edit a\.ts$/);
+    install(t);
+    const lines = chat(...steps).render(W);
+    assert.ok(lines[1]!.startsWith(` ${theme.fg('dim', '▸')} ${theme.fg('success', '✓')} ${headers[0]}`), JSON.stringify(lines[1]));
+    assert.ok(lines[1]!.endsWith(theme.fg('dim', '0.1s')));
+    assert.ok(lines[2]!.startsWith(`   ${theme.fg('dim', '…')} ${headers[1]}`), JSON.stringify(lines[2]));
+    for (const step of steps) step.updateResult({ content: [], isError: false } as never); // stops Pi's timers
   });
 
   test('a header renders on one line once per change, never every frame', t => {

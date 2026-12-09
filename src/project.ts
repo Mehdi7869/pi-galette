@@ -26,6 +26,11 @@ export class Header implements Component {
    * call component (renderCall runs again), invalidates it, or the theme or the install changes.
    */
   private line?: { text: string; owner: object; theme: string };
+  /**
+   * What the last `renderCapturing` drew: this header's own lines and the whole component's, at
+   * one width. Lifetime: until the next capture that draws this header.
+   */
+  drawn?: { own: readonly string[]; outer: readonly string[] };
 
   constructor(inner: Component, context: CallContext, selfRender: boolean) {
     this.inner = inner;
@@ -34,8 +39,11 @@ export class Header implements Component {
   }
 
   render(width: number): readonly string[] {
-    capturing?.push(this);
-    return this.inner.render(width);
+    if (!capturing) return this.inner.render(width);
+    const seen: Captured = { header: this };
+    capturing.push(seen);
+    seen.lines = this.inner.render(width);
+    return seen.lines;
   }
 
   /** The one-line header for `owner` (one install) under `theme` (a sample of its colors). */
@@ -78,15 +86,22 @@ export function wrapRenderers<T extends ToolRenderers>(renderers: T | undefined)
   return { ...renderers, renderCall: wrapped };
 }
 
-let capturing: Header[] | undefined;
+type Captured = { header: Header; lines?: readonly string[] };
+let capturing: Captured[] | undefined;
 
-/** Render a component as Pi does, and return the first header it drew through a `Header`. */
+/**
+ * Render a component as Pi does, and return the first header it drew through a `Header`, which
+ * keeps both its own lines and the component's: an extension outside galette may decorate them.
+ */
 export function renderCapturing(component: Component, width: number): { lines: readonly string[]; header?: Header } {
   const outer = capturing;
-  const seen: Header[] = [];
+  const seen: Captured[] = [];
   capturing = seen;
   try {
-    return { lines: component.render(width), header: seen[0] };
+    const lines = component.render(width);
+    const first = seen[0];
+    if (first) first.header.drawn = { own: first.lines ?? [], outer: lines };
+    return { lines, header: first?.header };
   } finally {
     capturing = outer;
   }
@@ -298,12 +313,25 @@ export class Projection {
   }
 
   private headerStep(header: Header, failed: boolean): Step {
-    const render = (inner: Component) => this.firstLine(inner.render(HEADER_LINE_WIDTH), header.selfRender ? unfill : undefined);
-    const title = header.oneLine(this, this.host.theme().fg('toolTitle', 'x'), render);
+    const clean = header.selfRender ? unfill : undefined;
+    const render = (inner: Component) => this.firstLine(inner.render(HEADER_LINE_WIDTH), clean);
+    const title = this.decorated(header, clean) ?? header.oneLine(this, this.host.theme().fg('toolTitle', 'x'), render);
     const { isPartial, isError, durationMs } = header.context;
     if (isError || failed) return { status: 'failed', title, meta: 'failed' };
     if (isPartial) return { status: 'running', title };
     return { status: 'done', title, meta: durationMs === undefined ? undefined : formatDuration(durationMs) };
+  }
+
+  /**
+   * The first line Pi drew for a header that something outside galette changed (an extension that
+   * wraps the call component, loaded before galette): the title is what Pi draws, not galette's
+   * inner component. Undefined when Pi drew the header's own first line.
+   */
+  private decorated(header: Header, clean?: (line: string) => string): string | undefined {
+    if (!header.drawn) return undefined;
+    const own = this.firstLine(header.drawn.own, clean).replace(ZONE_MARK, '');
+    const drawn = this.firstLine(header.drawn.outer, unfill);
+    return own && drawn.replace(ZONE_MARK, '') !== own ? drawn : undefined;
   }
 
   /**
