@@ -77,6 +77,9 @@ One click target, one line per step:
   background fill.
 - **Meta:** the duration Pi reports, or `failed`, right-aligned. When the row
   is narrow, the title is cut, then dropped, before the meta is cut.
+- **Zone markers:** Pi's shell-integration marks (OSC 133) on the lines a row
+  hides move, in Pi's order, to the start of that row. They are zero-width, so
+  terminals that jump between prompts still find every zone.
 
 A tool whose renderers have no `renderCall` (or no renderers at all) never
 reaches the pass-through below. Its row is read from Pi's own render instead:

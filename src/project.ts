@@ -139,6 +139,9 @@ export class Part implements Component {
 
 // ── The projection ───────────────────────────────────────────────────────────────────────────
 
+/** Pi's shell-integration zone markers (OSC 133), zero-width. */
+const ZONE_MARK = /\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
 /** A box line without its fill: the background Pi paints behind a header, and its padding. */
 const unfill = (line: string) => line.replace(/^\x1b\[[\d;]*m/, '').replace(/\x1b\[49m$/, '');
 
@@ -236,7 +239,17 @@ export class Projection {
     return step;
   }
 
+  /**
+   * A folded row hides its member's lines but keeps their zone markers: they move off the title, in
+   * Pi's order, to the start of the row, so terminals still find each zone.
+   */
   private step(member: Component, lines: readonly string[], header: Header | undefined, failure: string): Step {
+    const step = this.read(member, lines, header, failure);
+    const marks = lines.join('').match(ZONE_MARK);
+    return marks ? { ...step, title: step.title.replace(ZONE_MARK, ''), marks: marks.join('') } : step;
+  }
+
+  private read(member: Component, lines: readonly string[], header: Header | undefined, failure: string): Step {
     if (!(member instanceof this.host.pi.ToolExecutionComponent)) return { status: 'thinking', title: this.firstLine(lines) };
     // Failure first: Pi's own row shows it, e.g. a nested Codemode call it draws as a red ✗, even while running.
     const failed = lines.some(line => line.includes(failure));

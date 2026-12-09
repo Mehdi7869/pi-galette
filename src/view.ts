@@ -3,7 +3,13 @@ import type { Component, Container, TuiMouseEvent, TuiMouseEventResult } from '@
 import type { Host } from './pi-private.ts';
 
 /** What a folded row shows for one step. */
-export type Step = { status: 'done' | 'failed' | 'running' | 'thinking'; title: string; meta?: string };
+export type Step = {
+  status: 'done' | 'failed' | 'running' | 'thinking';
+  title: string;
+  meta?: string;
+  /** Pi's zone markers (OSC 133) from the lines the row hides, in Pi's order; zero-width. */
+  marks?: string;
+};
 
 /**
  * Which runs are open. A run is open when Pi's tools are expanded, unless the mouse flipped one of
@@ -125,7 +131,7 @@ export function row(host: Host, theme: Theme, step: Step, first: boolean, width:
     const title = visibleWidth(step.title) > titleRoom ? truncateToWidth(step.title, titleRoom, '…') : step.title;
     line = metaWidth ? prefix + title + ' '.repeat(room - visibleWidth(title) - metaWidth) + meta : prefix + title;
   }
-  return visibleWidth(line) > width ? truncateToWidth(line, width, '') : line;
+  return (step.marks ?? '') + (visibleWidth(line) > width ? truncateToWidth(line, width, '') : line);
 }
 
 /** The faint rule before a user message: a blank line, then a full-width line. */

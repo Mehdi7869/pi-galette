@@ -68,6 +68,27 @@ for (const build of builds) describe(build.name, () => {
     assert.ok(open.findIndex(line => plain(line).includes('Uploads retry already.')) > open.findIndex(line => plain(line).startsWith('╰')), 'the text stays after the run');
   });
 
+  test('folded runs keep Pi\'s OSC 133 zone markers, in Pi\'s order', t => {
+    install(t);
+    const marks = (lines: readonly string[]) => lines.join('\n').match(/\x1b\]133;[^\x07\x1b]*(?:\x07|\x1b\\)/g) ?? [];
+    const message = (content: unknown[]) => new Pi.AssistantMessageComponent({ role: 'assistant', content, stopReason: 'stop' } as never, true);
+    const transcripts = [
+      () => [user('q'), message([{ type: 'thinking', thinking: 'hmm' }, { type: 'text', text: 'Answer.' }])],
+      () => [user('q'), message([{ type: 'text', text: 'Answer.' }, { type: 'thinking', thinking: 'hmm' }])],
+      () => [user('q'), message([{ type: 'thinking', thinking: 'hmm' }])],
+      () => [user('q'), read('a.ts'), message([{ type: 'thinking', thinking: 'a' }, { type: 'text', text: 'B.' }, { type: 'thinking', thinking: 'c' }]), user('r'), says('Done.')],
+    ];
+    for (const make of transcripts) {
+      const native = new Tui.Container();
+      native.children = make();
+      const expected = marks(native.render(W));
+      assert.ok(expected.length > 0);
+      const lines = chat(...make()).render(W);
+      assert.ok(rows(lines).some(line => line.includes('▸')), 'something folded');
+      assert.deepEqual(marks(lines), expected);
+    }
+  });
+
   test('a tool-call-only assistant message does not split a run', t => {
     install(t);
     const silent = new Pi.AssistantMessageComponent({ role: 'assistant', content: [{ type: 'toolCall', id: 'x', name: 'read', arguments: {} }], stopReason: 'toolUse' } as never, true);
