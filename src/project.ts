@@ -306,22 +306,27 @@ export class Projection {
     return { status: 'done', title, meta: durationMs === undefined ? undefined : formatDuration(durationMs) };
   }
 
-  /** A tool whose renderCall never reached the wrapper: its header line and state as Pi drew them. */
+  /**
+   * A tool whose renderCall never reached the wrapper: its header line, and its state as Pi drew it.
+   * Without Pi's context, a state is only claimed when Pi draws it: a red ✗, or a background the
+   * theme keeps apart for each state. Otherwise the step is unknown, and its run shows Pi's lines.
+   */
   private drawnStep(lines: readonly string[], failed: boolean): Step {
     const line = lines.find(candidate => this.host.tui.stripTerminalSequences(candidate).trim() !== '') ?? '';
     const title = this.firstLine([line], unfill);
-    const status = failed ? 'failed' : this.background(line) ?? 'done';
-    return status === 'failed' ? { status, title, meta: 'failed' } : { status, title };
+    const status = failed ? 'failed' : this.background(line);
+    if (status === 'failed') return { status, title, meta: 'failed' };
+    return status ? { status, title } : { status: 'unknown', title, lines };
   }
 
-  /** The state of the background Pi paints behind a tool's row, if the theme tells the states apart. */
-  private background(line: string): 'running' | 'failed' | undefined {
+  /** The state of the background Pi paints behind a tool's row, if the theme paints each state its own. */
+  private background(line: string): 'running' | 'failed' | 'done' | undefined {
     const theme = this.host.theme();
     const open = (name: 'toolPendingBg' | 'toolSuccessBg' | 'toolErrorBg') => theme.bg(name, '').replace(/\x1b\[49m$/, '');
-    const [pending, success, error] = [open('toolPendingBg'), open('toolSuccessBg'), open('toolErrorBg')];
-    if (error && error !== pending && error !== success && line.startsWith(error)) return 'failed';
-    if (pending && pending !== success && line.startsWith(pending)) return 'running';
-    return undefined;
+    const fills = [open('toolPendingBg'), open('toolSuccessBg'), open('toolErrorBg')];
+    if (fills.some(fill => !fill) || new Set(fills).size < 3) return undefined;
+    const states = ['running', 'done', 'failed'] as const;
+    return states.find((_, i) => line.startsWith(fills[i]!));
   }
 
   run(members: Component[]): RunView {

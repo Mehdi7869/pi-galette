@@ -83,8 +83,13 @@ One click target, one line per step:
 
 A tool whose renderers have no `renderCall` (or no renderers at all) never
 reaches the pass-through below. Its row is read from Pi's own render instead:
-the first header line without the box fill, failed or running from the
-background Pi paints, and no duration.
+the first header line without the box fill, and no duration. Its state is
+claimed only when Pi draws it: a red `✗`, or a background the theme paints
+for that state alone (pending, success and error fills all distinct and
+non-empty). Otherwise, as under Pi's `system` theme on a terminal that
+reports no background, or for a self-render tool, galette has no state to
+show: the step draws Pi's own lines behind the rail instead of a row, while
+the run's other steps stay folded.
 
 ### Open
 

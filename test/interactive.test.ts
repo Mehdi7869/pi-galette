@@ -13,7 +13,7 @@ import { builds, fixtures, type Build } from './fixtures.ts';
 // session_start gets Pi's own ctx.ui and the install meets Pi's real chatContainer. No part of the
 // mode is faked but the terminal.
 const root = resolve(import.meta.dirname, '..');
-type Mode = { bindCurrentSessionExtensions(): Promise<void>; documentContainer: Container; chatContainer: Container };
+type Mode = { bindCurrentSessionExtensions(): Promise<void>; getRegisteredToolDefinition(name: string): unknown; documentContainer: Container; chatContainer: Container };
 
 async function interactive({ Pi }: Build) {
   const dir = mkdtempSync(join(tmpdir(), 'galette-interactive-'));
@@ -36,8 +36,16 @@ async function interactive({ Pi }: Build) {
 
 for (const build of builds) {
   test(`in Pi's interactive mode (${build.name}), pi-galette installs on Pi's chat container`, async () => {
-    const { user, read, says, plain } = fixtures(build);
+    const { user, says, plain } = fixtures(build);
     const { mode, close } = await interactive(build);
+    // A read call as Pi's mode builds it: with the renderers Pi's resolvers return, pi-galette's included.
+    const read = (path: string) => {
+      const tool = new build.Pi.ToolExecutionComponent('read', path, { path }, {}, mode.getRegisteredToolDefinition('read') as never, { requestRender() {} } as never, '/work');
+      tool.markExecutionStarted();
+      tool.setArgsComplete();
+      tool.updateResult({ content: [{ type: 'text', text: 'ok' }], isError: false, durationMs: 120 } as never);
+      return tool;
+    };
     try {
       const notices = mode.documentContainer.render(200).map(plain).filter(line => line.includes('pi-galette'));
       assert.deepEqual(notices, [], 'installed without a notice');

@@ -4,11 +4,14 @@ import type { Host } from './pi-private.ts';
 
 /** What a folded row shows for one step. */
 export type Step = {
-  status: 'done' | 'failed' | 'running' | 'thinking';
+  /** `unknown`: pi-galette could not read the step's state from Pi, so its run shows Pi's `lines`. */
+  status: 'done' | 'failed' | 'running' | 'thinking' | 'unknown';
   title: string;
   meta?: string;
   /** Pi's zone markers (OSC 133) from the lines the row hides, in Pi's order; zero-width. */
   marks?: string;
+  /** Pi's own lines for the member, at the run's inner width: drawn in place of a row when `unknown`. */
+  lines?: readonly string[];
 };
 
 /** The OSC 133 zone markers (zero-width) a line of Pi's starts with. */
@@ -102,7 +105,7 @@ export class RunView implements Component {
     const sample = theme.fg('dim', '▸');
     const last = this.rows;
     if (last && last.width === width && last.theme === sample && last.steps.length === steps.length && last.steps.every((step, i) => step === steps[i])) return last.lines;
-    const lines = ['', ...steps.map((step, index) => row(this.host, theme, step, index === 0, width))];
+    const lines = ['', ...steps.flatMap((step, index) => stepLines(this.host, theme, step, index === 0, width))];
     this.rows = { steps, width, theme: sample, lines };
     return lines;
   }
@@ -131,10 +134,20 @@ function railLine(line: string, prefix: string): string {
   return marks + prefix + line.slice(marks.length);
 }
 
+/**
+ * A step in a folded run: its row, or, when its state is unknown, Pi's own lines behind the rail as
+ * an open run draws them. A row would claim a state, or hide a failure, that pi-galette never read.
+ */
+function stepLines(host: Host, theme: Theme, step: Step, first: boolean, width: number): readonly string[] {
+  if (step.status !== 'unknown') return [row(host, theme, step, first, width)];
+  const rail = theme.fg('borderMuted', '│') + ' ';
+  return (step.lines ?? []).map(line => railLine(line, rail));
+}
+
 /** One folded row: expander, status glyph, Pi's title, and the meta right-aligned at width-1. */
 export function row(host: Host, theme: Theme, step: Step, first: boolean, width: number): string {
   const { visibleWidth, truncateToWidth } = host.tui;
-  const glyph = { done: theme.fg('success', '✓'), failed: theme.fg('error', '✗'), running: theme.fg('dim', '…'), thinking: theme.fg('dim', '∴') }[step.status];
+  const glyph = { done: theme.fg('success', '✓'), failed: theme.fg('error', '✗'), running: theme.fg('dim', '…'), thinking: theme.fg('dim', '∴'), unknown: ' ' }[step.status];
   const prefix = ` ${first ? theme.fg('dim', '▸') : ' '} ${glyph} `;
   const meta = step.meta ? theme.fg(step.status === 'failed' ? 'error' : 'dim', step.meta) : '';
   const metaWidth = step.meta ? visibleWidth(step.meta) : 0;

@@ -72,6 +72,7 @@ export function fixtures({ Pi, Tui }: Build) {
     Tui,
     host,
     assistant,
+    tool,
     user: (text: string) => new Pi.UserMessageComponent(text),
     thinking: (text = 'Find where uploads are sent.') =>
       assistant([{ type: 'thinking', thinking: text }, { type: 'toolCall', id: 'x', name: 'read', arguments: {} }], 'toolUse'),

@@ -9,7 +9,7 @@ import { builds, click, fixtures, theme } from './fixtures.ts';
 const W = 80;
 
 for (const build of builds) describe(build.name, () => {
-  const { Pi, Tui, host, install, chat, adopt, user, thinking, says, read, bash, edit, codemode, plain, nativeHeader } = fixtures(build);
+  const { Pi, Tui, host, install, chat, adopt, user, thinking, says, read, bash, edit, codemode, tool, plain, nativeHeader } = fixtures(build);
   const rows = (lines: readonly string[]) => lines.map(plain);
   const indexOf = (lines: readonly string[], text: string) => rows(lines).findIndex(line => line.includes(text));
 
@@ -247,6 +247,38 @@ for (const build of builds) describe(build.name, () => {
     assert.ok(lines[1]!.includes(theme.fg('error', '✗')));
     assert.ok(lines[1]!.endsWith(theme.fg('error', 'failed')));
     assert.match(plain(lines[2]!), /^   … \$ sleep 10$/);
+  });
+
+  // A tool without renderCall gives pi-galette no context: only what Pi draws can tell its state.
+  const outcomes = { running: 'running', failed: { isError: true, output: 'scripted failure' }, done: { output: 'ok' } } as const;
+
+  test('without renderCall, a state is read from backgrounds the theme keeps apart', t => {
+    install(t);
+    for (const [name, outcome] of Object.entries(outcomes)) {
+      const line = rows(chat(tool('slow', { s: 3 }, { name: 'slow' }, outcome)).render(W))[1]!;
+      const glyph = { running: '…', failed: '✗', done: '✓' }[name];
+      assert.match(line, new RegExp(`^ ▸ ${glyph} slow s=3`), name);
+    }
+  });
+
+  test('a state pi-galette cannot read is never folded to a status: Pi\'s lines show instead', t => {
+    // Pi's system theme on a terminal that reports no background paints no tool backgrounds.
+    const flat = new Proxy(theme, { get: (target, key) => key === 'bg' ? (_name: string, text: string) => text : Reflect.get(target, key, target) });
+    install(t, { theme: () => flat });
+    for (const [name, outcome] of Object.entries(outcomes)) {
+      const member = tool('slow', { s: 3 }, { name: 'slow' }, outcome);
+      const lines = rows(chat(member, read('a.ts')).render(W));
+      assert.ok(!lines.some(line => /[▸ ] [✓…✗] slow/.test(line)), `${name}: no status row`);
+      const native = rows(member.render(W - 2));
+      assert.deepEqual(lines.slice(1, 1 + native.length), native.map(line => `│ ${line}`), `${name}: Pi's lines behind the rail`);
+      assert.match(lines[1 + native.length]!, /^   ✓ read a\.ts/, `${name}: the other steps stay folded`);
+    }
+    // A self-render tool with only renderResult draws no background in any theme.
+    const self = tool('deploy', { env: 'prod' }, { name: 'deploy', renderShell: 'self', renderResult: () => new Tui.Text('deploying', 0, 0) }, 'running');
+    self.updateResult({ content: [{ type: 'text', text: 'step 1' }], isError: false } as never, true);
+    const lines = rows(chat(self).render(W));
+    assert.ok(!lines.some(line => line.includes('✓')), 'a running self-render step is not done');
+    assert.ok(lines.some(line => line.includes('deploying')));
   });
 
   test('open run: a dim rail left of Pi\'s lines, verbatim; the ▾ line folds it', t => {
