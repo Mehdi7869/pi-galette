@@ -76,10 +76,13 @@ export function installProjection(host: Host): (() => void) | undefined {
     chat = undefined;
     restore!();
   }
+  return handshake(host, dispose, () => chat !== undefined);
+}
 
-  // A no-op for Pi; it hands over the chat container.
+/** The shape check of chatContainer: a no-op setToolsExpanded call for Pi, which hands it over. */
+function handshake(host: Host, dispose: () => void, adopted: () => boolean): (() => void) | undefined {
   host.setToolsExpanded(host.toolsExpanded());
-  if (chat) return dispose;
+  if (adopted()) return dispose;
   dispose();
   return void host.notify("Pi's InteractiveMode.chatContainer differs; Pi renders natively");
 }

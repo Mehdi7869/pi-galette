@@ -78,11 +78,7 @@ export class RunView implements Component {
     const color = steps.some(step => step.status === 'failed') ? 'error' : 'borderMuted';
     const edge = (text: string) => theme.fg(color, text);
     const pad = (line: string) => ' '.repeat(Math.max(0, innerWidth - this.host.tui.visibleWidth(line)));
-    // Pi's zone markers stay at the start of the line, where Pi's prompt jump looks for them.
-    const framed = (line: string) => {
-      const marks = LEADING_MARKS.exec(line)?.[0] ?? '';
-      return marks + edge('│') + line.slice(marks.length) + pad(line) + edge('│');
-    };
+    const framed = (line: string) => frameLine(line, edge('│'), pad(line));
     return [
       '',
       edge('╭─') + theme.fg('dim', '▾') + edge(`${'─'.repeat(Math.max(0, width - 5))}─╮`),
@@ -121,6 +117,12 @@ export class RunView implements Component {
   invalidate(): void {
     for (const member of this.members) member.invalidate();
   }
+}
+
+/** One of Pi's lines inside the open frame. Its zone markers stay at its start, where Pi's prompt jump looks. */
+function frameLine(line: string, edge: string, pad: string): string {
+  const marks = LEADING_MARKS.exec(line)?.[0] ?? '';
+  return marks + edge + line.slice(marks.length) + pad + edge;
 }
 
 /** One folded row: expander, status glyph, Pi's title, and the meta right-aligned at width-1. */
