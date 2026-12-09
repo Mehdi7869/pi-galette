@@ -41,7 +41,7 @@ const transcript = () => {
   return container;
 };
 const folded = (lines: readonly string[]) => lines.map(plain).some(line => line.startsWith(' ▸ ✓ read a.ts'));
-const open = (lines: readonly string[]) => lines.map(plain).some(line => line.startsWith('╭─▾'));
+const open = (lines: readonly string[]) => lines.map(plain).some(line => line.startsWith('▾'));
 
 test('the extension projects only TUI sessions with a UI, and only until shutdown', () => {
   for (const [mode, hasUI] of [['print', false], ['rpc', true], ['tui', false]] as const) {

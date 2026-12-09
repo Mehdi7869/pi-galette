@@ -32,7 +32,7 @@ Consecutive steps fold into one run. Agent text always ends a run, so nothing
 moves out of order.
 
 - **Click a run** to open it.
-- **Click the `▾` edge** to fold it again.
+- **Click the `▾` line** to fold it again.
 - **Press Ctrl+O** (Pi's expand-tools key) to open or fold every run.
 - **Inside a run**, Pi works as usual: click a tool to see its full output, or
   click `Thinking...` to read it.
@@ -43,7 +43,7 @@ it took:
 | Mark | Meaning |
 |---|---|
 | `✓` | Done |
-| `✗` | Failed. The frame turns red when the run is open. |
+| `✗` | Failed. Open the run to see Pi's red error box. |
 | `…` | Running |
 | `∴` | Thinking |
 

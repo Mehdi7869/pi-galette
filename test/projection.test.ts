@@ -61,11 +61,10 @@ for (const build of builds) describe(build.name, () => {
     assert.equal(lines.filter(line => line.includes('Thinking...')).length, 1);
     transcript.handleMouse(click(run));
     const open = transcript.render(W);
-    const top = open.findIndex(line => plain(line).startsWith('╭─▾'));
     const label = native.findIndex(line => plain(line).includes('Thinking...'));
-    const framed = open.slice(top + 1).map(line => line.slice(theme.fg('borderMuted', '│').length));
-    assert.ok(framed.some(line => line.startsWith(native[label]!)), 'the open run shows Pi\'s thinking bytes');
-    assert.ok(open.findIndex(line => plain(line).includes('Uploads retry already.')) > open.findIndex(line => plain(line).startsWith('╰')), 'the text stays after the run');
+    const at = open.indexOf(theme.fg('borderMuted', '│') + ' ' + native[label]!);
+    assert.ok(at >= 0, 'the open run shows Pi\'s thinking bytes');
+    assert.ok(open.findIndex(line => plain(line).includes('Uploads retry already.')) > at, 'the text stays after the run');
   });
 
   test('folded and open runs keep Pi\'s OSC 133 zone markers, in Pi\'s order, at the line starts Pi puts them', t => {
@@ -99,7 +98,7 @@ for (const build of builds) describe(build.name, () => {
       assert.ok(rows(folded).some(line => line.includes('▸')), 'something folded');
       setToolsExpanded(transcript, true);
       const open = transcript.render(W);
-      assert.ok(rows(open).some(line => line.includes('╭─▾')), 'something open');
+      assert.ok(rows(open).some(line => line.startsWith('▾')), 'something open');
       for (const [name, lines] of [['folded', folded], ['open', open]] as const) {
         assert.deepEqual(marks(lines), marks(nativeLines), `${name}: every marker, in Pi's order`);
         assert.deepEqual(starting(lines).filter(mark => mark.includes(';A')), starting(nativeLines).filter(mark => mark.includes(';A')), `${name}: every prompt start begins a line`);
@@ -203,7 +202,7 @@ for (const build of builds) describe(build.name, () => {
     assert.ok(lines[2]!.includes(theme.fg('success', '✓')), JSON.stringify(plain(lines[2]!)));
   });
 
-  test('a running step Pi already marks failed folds to ✗, and its open frame is red', t => {
+  test('a running step Pi already marks failed folds to ✗; open, its rail stays dim', t => {
     install(t);
     const step = codemode('await tools.bash({ command: "false" }); await tools.read({ path: "a.ts" })', 'running');
     const calls = [{ id: 'c/1', name: 'bash', args: '{"command":"false"}', status: 'error', durationMs: 7 }, { id: 'c/2', name: 'read', args: '{}', status: 'running' }];
@@ -215,7 +214,9 @@ for (const build of builds) describe(build.name, () => {
     assert.ok(lines[1]!.includes(theme.fg('error', '✗')), JSON.stringify(plain(lines[1]!)));
     assert.ok(lines[1]!.endsWith(theme.fg('error', 'failed')));
     transcript.handleMouse(click(1));
-    assert.ok(transcript.render(W)[1]!.startsWith(theme.fg('error', '╭─')), 'the open frame is red');
+    const open = transcript.render(W);
+    assert.ok(open[0]!.startsWith(theme.fg('dim', '▾') + ' '));
+    assert.ok(open.slice(1).every(line => line.startsWith(theme.fg('borderMuted', '│') + ' ')), 'the rail is dim, not red');
   });
 
   test('at narrow widths the title goes before the status meta is cut', t => {
@@ -248,7 +249,7 @@ for (const build of builds) describe(build.name, () => {
     assert.match(plain(lines[2]!), /^   … \$ sleep 10$/);
   });
 
-  test('open run frames Pi\'s lines verbatim; the top edge folds it', t => {
+  test('open run: a dim rail left of Pi\'s lines, verbatim; the ▾ line folds it', t => {
     const steps = [thinking(), read('src/upload.ts'), bash('npm test', { isError: true, output: 'boom' })];
     const native = steps.flatMap(step => [...step.render(W - 2)]);
     install(t);
@@ -257,18 +258,16 @@ for (const build of builds) describe(build.name, () => {
     const row = indexOf(folded, '▸');
     assert.equal(transcript.handleMouse(click(row + 1))?.handled, true, 'any row opens the run');
     const open = transcript.render(W);
-    const top = indexOf(open, '╭─▾');
-    assert.equal(top, row);
-    const edge = (text: string) => theme.fg('error', text);
-    assert.equal(open[top], edge('╭─') + theme.fg('dim', '▾') + edge(`${'─'.repeat(W - 5)}─╮`), 'a failure tints the frame');
+    const top = indexOf(open, '▾');
+    assert.equal(top, row - 1, 'no padding row: the ▾ sits on Pi\'s first line');
+    const rail = theme.fg('borderMuted', '│') + ' ';
     native.forEach((line, i) => {
-      const framed = open[top + 1 + i]!;
-      assert.ok(framed.startsWith(edge('│') + line), `line ${i} verbatim`);
-      assert.ok(framed.endsWith(edge('│')));
-      assert.equal(Tui.visibleWidth(framed), W);
+      const prefix = i === 0 ? theme.fg('dim', '▾') + ' ' : rail;
+      assert.equal(open[top + i], prefix + line, `line ${i}: the rail, then Pi's bytes; a failure keeps the rail's color`);
     });
-    assert.equal(open[top + 1 + native.length], edge(`╰${'─'.repeat(W - 2)}╯`));
-    assert.ok(indexOf(open, 'Tests fail.') > top + native.length);
+    assert.ok(open.slice(top, top + native.length).every(line => !/[╭╮╰╯]|│$/.test(plain(line))), 'no corner or right edge');
+    assert.doesNotMatch(plain(open[top + native.length]!), /^[│╰▾]/, 'no bottom edge: the rail ends with Pi\'s last line');
+    assert.ok(indexOf(open, 'Tests fail.') >= top + native.length);
 
     transcript.handleMouse(click(top));
     assert.deepEqual(transcript.render(W), folded);
@@ -285,9 +284,9 @@ for (const build of builds) describe(build.name, () => {
     assert.equal((step as unknown as { expanded: boolean }).expanded, false);
     assert.equal(transcript.handleMouse(click(header))?.handled, true);
     assert.equal((step as unknown as { expanded: boolean }).expanded, true, 'Pi toggled its own expansion');
-    assert.ok(indexOf(transcript.render(W), '╭─▾') >= 0, 'the run stays open');
-    const expanded = transcript.render(W);
-    assert.equal(transcript.handleMouse(click(expanded.length - 1)), undefined, 'the bottom edge does nothing');
+    assert.ok(rows(transcript.render(W)).some(line => line.startsWith('▾')), 'the run stays open');
+    assert.equal(transcript.handleMouse(click(header, 0)), undefined, 'the rail does nothing');
+    assert.equal((step as unknown as { expanded: boolean }).expanded, true);
   });
 
   test('new steps while streaming: folded by default, joining an open run keeps it open', t => {
@@ -295,18 +294,18 @@ for (const build of builds) describe(build.name, () => {
     const transcript = chat(user('go'), read('a.ts'));
     transcript.render(W);
     transcript.children.push(bash('ls', 'running'));
-    assert.equal(indexOf(transcript.render(W), '╭'), -1);
+    assert.equal(indexOf(transcript.render(W), '▾'), -1);
     const row = indexOf(transcript.render(W), '▸');
     transcript.handleMouse(click(row));
     transcript.children.push(read('c.ts'));
     const open = transcript.render(W);
-    assert.ok(indexOf(open, 'read c.ts') > indexOf(open, '╭─▾'));
+    assert.ok(indexOf(open, 'read c.ts') > indexOf(open, '▾'));
     transcript.children.push(says('Next.'), read('d.ts'));
     const lines = rows(transcript.render(W));
     assert.match(lines.find(line => line.includes('read d.ts'))!, /^ ▸ ✓ read d\.ts/);
   });
 
-  const frames = (lines: readonly string[]) => rows(lines).filter(line => line.includes('╭─▾')).length;
+  const frames = (lines: readonly string[]) => rows(lines).filter(line => line.startsWith('▾')).length;
   /** The parts of InteractiveMode that Pi's own setToolsExpanded touches, driven through Pi's method. */
   const interactive = (transcript: Container) => {
     const mode = {
@@ -333,7 +332,7 @@ for (const build of builds) describe(build.name, () => {
     assert.deepEqual(expanded(), [true, true, true], 'Pi expanded its tools as it always does');
 
     const folded = transcript.render(W);
-    transcript.handleMouse(click(indexOf(folded, '╭─▾')));
+    transcript.handleMouse(click(indexOf(folded, '▾')));
     assert.equal(frames(transcript.render(W)), 1, 'the mouse still folds one run');
     assert.deepEqual(expanded(), [true, true, true], 'folding a run leaves tools alone');
 
@@ -361,7 +360,7 @@ for (const build of builds) describe(build.name, () => {
     assert.equal(frames(transcript.render(W)), 0, 'Pi is collapsed, so every run folds');
 
     setToolsExpanded(true);
-    transcript.handleMouse(click(indexOf(transcript.render(W), '╭─▾')));
+    transcript.handleMouse(click(indexOf(transcript.render(W), '▾')));
     setToolsExpanded(true);
     assert.equal(frames(transcript.render(W)), 1, 'a call that changes nothing keeps the mouse fold');
     setToolsExpanded(false);

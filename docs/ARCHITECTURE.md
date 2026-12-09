@@ -8,7 +8,7 @@
    ordinary assistant text, so both stay.
 3. **Wrap, don't touch.** Pi's components render exactly as they do today.
    pi-galette only chooses between showing them and showing one-line rows, and
-   draws a frame around them. It never restyles, strips or reformats their
+   draws a rail beside them. It never restyles, strips or reformats their
    output, in either state. The one exception is a folded title: it is cut to
    the row, and a self-render tool's box fill is left out.
 4. **Keep the surface area small.** Public API first. Two guarded patches and
@@ -50,8 +50,8 @@ Any visible assistant text, user message or other component ends the run.
 chat container (Pi's, untouched)      what renders
 ToolExecution  read           ─┐
 ToolExecution  rg              ├─→  Run ─┬─ folded: one row per step
-Assistant      thinking only   │         └─ open:   frame around the
-ToolExecution  read           ─┘                    native components
+Assistant      thinking only   │         └─ open:   the native components
+ToolExecution  read           ─┘                    behind a left rail
 Assistant      text           ──→  rendered as is
 ```
 
@@ -88,11 +88,23 @@ background Pi paints, and no duration.
 
 ### Open
 
-A thin frame with a `▾` edge around the native components, verbatim. Status
-backgrounds, `Took` lines, previews and Pi's own click-to-expand all stay. A
-failure tints the frame red. A line that Pi starts with zone markers (OSC 133)
-keeps them at its start, before the `│` edge, so Pi's prompt jump
+The native components, verbatim, rendered two columns narrower behind a thin
+dim rail on the left (`│ `). The rail's first line is `▾ `, the fold target;
+it sits beside Pi's first line, not on a line of its own. There is no top,
+right or bottom edge, and the rail keeps its color on failure: Pi's own red
+background shows it. Status backgrounds, `Took` lines, previews and Pi's own
+click-to-expand all stay. A line that Pi starts with zone markers (OSC 133)
+keeps them at its start, before the rail, so Pi's prompt jump
 (Ctrl+Shift+↑/↓ in fullscreen) finds every answer in an open run too.
+
+```text
+▾
+│ read src/upload.ts
+│
+│ export async function upload(file: Blob) {
+│ …
+│ Took 0.1s
+```
 
 ## Where it hooks in
 
@@ -162,7 +174,7 @@ expects the check to fail.
 | `src/index.ts` | wiring: the tool renderer, `session_start`, `session_shutdown` |
 | `src/pi-private.ts` | every private Pi use and its shape check |
 | `src/project.ts` | the `Header` pass-through, message parts, steps and runs |
-| `src/view.ts` | folded rows, the open frame, open state and the mouse |
+| `src/view.ts` | folded rows, the open run's rail, open state and the mouse |
 | `src/install.ts` | the guard, both patches, the chat handshake, dispose and the fallback |
 
 ### The guard

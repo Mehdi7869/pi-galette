@@ -48,10 +48,10 @@ export class OpenState {
 /** Reads a member's step: undefined when it draws nothing. `open` says how the run is drawn. */
 export type Describe = (member: Component, innerWidth: number, open: boolean) => Step | undefined;
 
-/** Consecutive steps: folded, one row each, or open, a frame around Pi's own components. */
+/** Consecutive steps: folded, one row each, or open, Pi's own components behind a rail on the left. */
 export class RunView implements Component {
   members: Component[] = [];
-  // Pi's own components, rendered inside the frame. Never added to the chat container.
+  // Pi's own components, rendered right of the rail. Never added to the chat container.
   private readonly inner: Container;
   private innerHeight = 0;
   private readonly host: Host;
@@ -75,16 +75,9 @@ export class RunView implements Component {
     this.inner.children = this.members;
     const lines = this.inner.render(innerWidth);
     this.innerHeight = lines.length;
-    const color = steps.some(step => step.status === 'failed') ? 'error' : 'borderMuted';
-    const edge = (text: string) => theme.fg(color, text);
-    const pad = (line: string) => ' '.repeat(Math.max(0, innerWidth - this.host.tui.visibleWidth(line)));
-    const framed = (line: string) => frameLine(line, edge('│'), pad(line));
-    return [
-      '',
-      edge('╭─') + theme.fg('dim', '▾') + edge(`${'─'.repeat(Math.max(0, width - 5))}─╮`),
-      ...lines.map(framed),
-      edge(`╰${'─'.repeat(innerWidth)}╯`),
-    ];
+    const fold = theme.fg('dim', '▾') + ' ';
+    const rail = theme.fg('borderMuted', '│') + ' ';
+    return lines.map((line, i) => railLine(line, i === 0 ? fold : rail));
   }
 
   // The last folded rows, reused while the steps (cached by the projection) and width are the same.
@@ -99,19 +92,17 @@ export class RunView implements Component {
     return lines;
   }
 
-  /** Folded: a click opens. Open: the top edge folds, the inside reaches Pi's components. */
+  /** Folded: a click opens. Open: the ▾ line folds, the rest right of the rail reaches Pi's components. */
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (event.y < 1) return undefined;
     const click = event.type === 'click' && event.button === 'left';
     const open = this.state.isOpen(this.members);
-    if (!open || event.y === 1) {
+    if (open ? event.y === 0 : event.y >= 1) {
       if (!click) return undefined;
       this.state.setOpen(this.members, !open);
       return { handled: true };
     }
-    const y = event.y - 2;
-    if (y >= this.innerHeight || event.x < 1 || event.x > event.width - 2) return undefined;
-    return this.inner.handleMouse({ ...event, x: event.x - 1, y, width: Math.max(1, event.width - 2), height: this.innerHeight });
+    if (!open || event.y >= this.innerHeight || event.x < 2) return undefined;
+    return this.inner.handleMouse({ ...event, x: event.x - 2, width: Math.max(1, event.width - 2), height: this.innerHeight });
   }
 
   invalidate(): void {
@@ -119,10 +110,10 @@ export class RunView implements Component {
   }
 }
 
-/** One of Pi's lines inside the open frame. Its zone markers stay at its start, where Pi's prompt jump looks. */
-function frameLine(line: string, edge: string, pad: string): string {
+/** One of Pi's lines behind the rail. Its zone markers stay at its start, where Pi's prompt jump looks. */
+function railLine(line: string, prefix: string): string {
   const marks = LEADING_MARKS.exec(line)?.[0] ?? '';
-  return marks + edge + line.slice(marks.length) + pad + edge;
+  return marks + prefix + line.slice(marks.length);
 }
 
 /** One folded row: expander, status glyph, Pi's title, and the meta right-aligned at width-1. */
