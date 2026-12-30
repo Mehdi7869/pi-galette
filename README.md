@@ -75,6 +75,11 @@ everything as usual. If drawing a run fails later, it steps aside the same
 way. The check covers the shape of those internals, not every detail, so a
 smaller change can slip past.
 
+> [!TIP]
+> Leave long conversations open? [pi-siesta](https://github.com/campfireshuffle/pi-siesta)
+> compacts them just before the prompt cache expires, when that is likely to
+> save you money.
+
 ## License
 
 [MIT](LICENSE)
